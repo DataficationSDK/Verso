@@ -17,6 +17,10 @@ public sealed class SaveReplaceDialogTests : MotusTestBase
     // A negative check has nothing to wait for, so it waits this long for something to go wrong.
     private const int SettleMs = 750;
 
+    // The dialog fades in from nothing, and it counts as visible only once the browser has drawn
+    // a second frame of that. A headless browser on a busy agent can go seconds between frames.
+    private const int DialogTimeoutMs = 30_000;
+
     private static VersoServer s_server = null!;
     private ScratchDirectory _scratch = null!;
 
@@ -59,7 +63,7 @@ public sealed class SaveReplaceDialogTests : MotusTestBase
 
         await OpenAsync(ipynb);
         await ClickSaveAsync();
-        await ReplaceDialog.WaitForAsync(ElementState.Visible, timeout: 10_000);
+        await ReplaceDialog.WaitForAsync(ElementState.Visible, timeout: DialogTimeoutMs);
 
         var body = await ReplaceDialog.InnerTextAsync();
         StringAssert.Contains(body, "report.verso");
@@ -77,7 +81,7 @@ public sealed class SaveReplaceDialogTests : MotusTestBase
 
         await OpenAsync(ipynb);
         await ClickSaveAsync();
-        await ReplaceDialog.WaitForAsync(ElementState.Visible, timeout: 10_000);
+        await ReplaceDialog.WaitForAsync(ElementState.Visible, timeout: DialogTimeoutMs);
         Assert.AreEqual("Cancel", await FocusedButtonTextAsync());
 
         // Only the keydown is checked here: a dialog-wide Enter handler once replaced the file
@@ -101,7 +105,7 @@ public sealed class SaveReplaceDialogTests : MotusTestBase
 
         await OpenAsync(ipynb);
         await ClickSaveAsync();
-        await ReplaceDialog.WaitForAsync(ElementState.Visible, timeout: 10_000);
+        await ReplaceDialog.WaitForAsync(ElementState.Visible, timeout: DialogTimeoutMs);
 
         await Page.Keyboard.PressAsync("Escape");
         await ReplaceDialog.WaitForAsync(ElementState.Detached, timeout: 10_000);
@@ -122,7 +126,7 @@ public sealed class SaveReplaceDialogTests : MotusTestBase
         var before = await CellCountAsync();
 
         await ClickSaveAsync();
-        await ReplaceDialog.WaitForAsync(ElementState.Visible, timeout: 10_000);
+        await ReplaceDialog.WaitForAsync(ElementState.Visible, timeout: DialogTimeoutMs);
 
         // Insert above, insert below, and the two-key delete, all of which act on the selected
         // cell in command mode.
@@ -142,7 +146,7 @@ public sealed class SaveReplaceDialogTests : MotusTestBase
 
         await OpenAsync(ipynb);
         await ClickSaveAsync();
-        await ReplaceDialog.WaitForAsync(ElementState.Visible, timeout: 10_000);
+        await ReplaceDialog.WaitForAsync(ElementState.Visible, timeout: DialogTimeoutMs);
 
         await ReplaceDialog.Locator("button", new LocatorOptions { HasText = "Replace" }).ClickAsync();
         await ReplaceDialog.WaitForAsync(ElementState.Detached, timeout: 10_000);

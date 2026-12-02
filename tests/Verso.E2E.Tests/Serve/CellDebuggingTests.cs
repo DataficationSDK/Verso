@@ -57,7 +57,11 @@ public sealed class CellDebuggingTests : MotusTestBase
         await DebugToggle.ClickAsync();
         await Page.Locator(".verso-debug-panel button", new LocatorOptions { HasText = "Turn off debugging" }).ClickAsync();
         await WaitForAsync("(" + EditorFor(1) + ").getLayoutInfo().glyphMarginWidth === 0", "the breakpoint margin to go");
-        Assert.AreEqual(0, await CountAsync(".verso-toolbar-toggle-dot"));
+
+        // Waited for as well: the editor is told ahead of the render that takes the dot away.
+        await WaitForAsync(
+            "document.querySelectorAll('.verso-toolbar-toggle-dot').length === 0",
+            "the toggle to stop saying the mode is on");
     }
 
     [TestMethod]
@@ -111,7 +115,12 @@ public sealed class CellDebuggingTests : MotusTestBase
         await WaitForAsync(
             "document.querySelectorAll('.verso-cell')[1].innerText.includes('41')",
             "the cell to show its result once it had run on");
-        Assert.AreEqual(0, await CountAsync(".verso-debug-stopped-line"), "Nothing should be highlighted once the cell has finished.");
+
+        // Waited for, as the highlight's arrival was: the editor redraws on the browser's next
+        // frame, which on a busy agent can come seconds after the cell has finished.
+        await WaitForAsync(
+            "document.querySelectorAll('.verso-debug-stopped-line').length === 0",
+            "the highlight to go once the cell had finished");
     }
 
     [TestMethod]
