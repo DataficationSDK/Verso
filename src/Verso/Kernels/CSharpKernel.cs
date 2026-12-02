@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Scripting;
 using Verso.Abstractions;
+using Verso.Kernels.Debugging;
 using Verso.MagicCommands;
 
 using VersoDiagnostic = Verso.Abstractions.Diagnostic;
@@ -14,7 +15,7 @@ namespace Verso.Kernels;
 /// with chained state, code completions, diagnostics, and hover information.
 /// </summary>
 [VersoExtension]
-public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider
+public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDebuggableKernel
 {
     private static readonly Regex NuGetReferenceRegex = new(
         @"^#r\s+""nuget:\s*([^""]+)""",
@@ -34,6 +35,7 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider
     private RoslynWorkspaceManager? _workspaceManager;
     private ScriptGlobals? _globals;
     private NuGetPackageResolver? _resolver;
+    private CSharpDebugController? _debug;
     private bool _initialized;
     private bool _parametersInjected;
     private bool _disposed;
@@ -111,7 +113,22 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider
         return Task.CompletedTask;
     }
 
-    public async Task<IReadOnlyList<CellOutput>> ExecuteAsync(string code, IExecutionContext context)
+    public Task<IReadOnlyList<CellOutput>> ExecuteAsync(string code, IExecutionContext context)
+        => ExecuteCoreAsync(code, context, session: null);
+
+    /// <summary>
+    /// Runs a cell so that it stops at breakpoints and can be stepped. The cell is compiled with a
+    /// check ahead of each statement, and is otherwise run exactly as <see cref="ExecuteAsync"/>
+    /// runs it. A function can be stepped into when the cell that defined it was run this way too.
+    /// </summary>
+    public Task<IReadOnlyList<CellOutput>> DebugAsync(string code, IExecutionContext context, IDebugSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        return ExecuteCoreAsync(code, context, session);
+    }
+
+    private async Task<IReadOnlyList<CellOutput>> ExecuteCoreAsync(
+        string code, IExecutionContext context, IDebugSession? session)
     {
         ThrowIfDisposed();
         EnsureInitialized();
@@ -181,10 +198,14 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider
                 await context.WriteOutputAsync(new CellOutput("text/html", html)).ConfigureAwait(false);
             }
 
-            var consoleWriter = new StringWriter();
-            var consoleErrWriter = new StringWriter();
-            Console.SetOut(consoleWriter);
-            Console.SetError(consoleErrWriter);
+            var consoleWriter = new CellConsoleWriter();
+            var consoleErrWriter = new CellConsoleWriter();
+            Console.SetOut(consoleWriter.Shared);
+            Console.SetError(consoleErrWriter.Shared);
+
+            var standardOutput = new ConsoleBlock(
+                context, consoleWriter, "csharp-stdout", text => new CellOutput("text/plain", text));
+            var standardError = new ConsoleBlock(context, consoleErrWriter, "csharp-stderr", CellOutput.Stderr);
 
             // Console.ReadLine() asks the front end for a line rather than reading the process's
             // own standard input, which in the VS Code host is the protocol stream.
@@ -235,29 +256,40 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider
                 }
             }
 
-            var scriptState = await _stateManager!.RunAsync(cleanedCode, _globals, context.CancellationToken)
-                .ConfigureAwait(false);
+            ScriptState<object> scriptState;
+            if (session is not null)
+            {
+                scriptState = await RunPausableAsync(
+                    code,
+                    cleanedCode,
+                    context,
+                    session,
+                    showConsole: () =>
+                    {
+                        standardOutput.ShowSoFar();
+                        standardError.ShowSoFar();
+                    }).ConfigureAwait(false);
+            }
+            else
+            {
+                // Functions an earlier cell defined while debugging was on still carry their checks.
+                _debug?.ClearBreakpoints();
+                scriptState = await _stateManager!.RunAsync(cleanedCode, _globals, context.CancellationToken)
+                    .ConfigureAwait(false);
+            }
 
             var outputs = new List<CellOutput>();
 
             // Capture console output (stdout)
-            var consoleOutput = consoleWriter.ToString();
-            if (!string.IsNullOrEmpty(consoleOutput))
-            {
-                var consoleCell = new CellOutput("text/plain", consoleOutput);
-                await context.WriteOutputAsync(consoleCell).ConfigureAwait(false);
+            var consoleCell = await standardOutput.FinishAsync().ConfigureAwait(false);
+            if (consoleCell is not null)
                 outputs.Add(consoleCell);
-            }
 
             // Capture console error output. Writing to Console.Error is not itself a failure, so
             // this records the channel and leaves the verdict to the exception handlers below.
-            var consoleError = consoleErrWriter.ToString();
-            if (!string.IsNullOrEmpty(consoleError))
-            {
-                var errCell = CellOutput.Stderr(consoleError);
-                await context.WriteOutputAsync(errCell).ConfigureAwait(false);
+            var errCell = await standardError.FinishAsync().ConfigureAwait(false);
+            if (errCell is not null)
                 outputs.Add(errCell);
-            }
 
             // Capture return value
             if (scriptState.ReturnValue is not null)
@@ -357,6 +389,222 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider
         }
     }
 
+    /// <summary>
+    /// Runs a cell with a check ahead of each statement, so it can stop there. When the cell
+    /// cannot be given checks it runs as it would with debugging off, and breakpoints in functions
+    /// earlier cells defined still apply.
+    /// </summary>
+    private async Task<ScriptState<object>> RunPausableAsync(
+        string code, string cleanedCode, IExecutionContext context, IDebugSession session, Action showConsole)
+    {
+        var ct = context.CancellationToken;
+        if (_debug is null)
+        {
+            _debug = new CSharpDebugController();
+
+            // The checks call into this assembly, which a cell does not otherwise reference.
+            _stateManager!.AddReference(typeof(CellProbes).Assembly);
+        }
+
+        // Held for the whole run. Disposing the kernel lets go of the field, and a cell that is
+        // still unwinding at that moment has to finish with the controller it started with.
+        var debug = _debug;
+
+        // The ordinary path drops package directives from the text, which moves every line below
+        // them up. Blanking them keeps each statement on the line the user sees it on.
+        var pausableCode = NuGetReferenceRegex.Replace(
+            NuGetSourceRegex.Replace(code, BlankKeepingLineBreaks), BlankKeepingLineBreaks);
+
+        var prepared = PreparePausable(debug, pausableCode, context.CellId, ct, out var gaveUp);
+        if (gaveUp)
+        {
+            await context.WriteOutputAsync(new CellOutput("text/plain", Strings.Debug_CSharp_CellNotPausable))
+                .ConfigureAwait(false);
+        }
+
+        debug.BeginRun(session, context, showConsole);
+        try
+        {
+            if (prepared is null)
+            {
+                var ran = await _stateManager!.RunAsync(cleanedCode, _globals, ct).ConfigureAwait(false);
+                debug.Completed(context.CellId, unit: null);
+                return ran;
+            }
+
+            var (script, unit) = prepared.Value;
+            debug.Adopt(unit);
+
+            ScriptState<object> state;
+            try
+            {
+                // A stopped cell holds its thread until the user lets it carry on. The cell is
+                // given a thread of its own for that, because the caller's may be the one the
+                // user's answer has to arrive on.
+                state = await Task.Run(
+                    () =>
+                    {
+                        // The frame for the cell's own statements is the caller of whatever they
+                        // call. Setting it here reaches the cell because the cell runs inside
+                        // this call.
+                        CellProbes.SetCurrent(unit.Root);
+                        return _stateManager!.RunScriptAsync(script, _globals, ct);
+                    },
+                    ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Stopped by the user or thrown out of: nothing this run declared was kept, so the
+                // functions in use are still the ones the run before it left.
+                debug.Abandoned(unit);
+                throw;
+            }
+
+            debug.Completed(context.CellId, unit);
+            return state;
+        }
+        finally
+        {
+            debug.EndRun();
+        }
+    }
+
+    /// <summary>
+    /// Compiles a cell with checks added. Returns <c>null</c> when the cell does not compile as
+    /// written (the ordinary run reports why), has no statement to stop at, or stops compiling
+    /// once the checks are in. Only the last of those is a cell the debugger failed, and
+    /// <paramref name="gaveUp"/> is true for it alone.
+    /// </summary>
+    private (Script<object> Script, DebugUnit Unit)? PreparePausable(
+        CSharpDebugController debug, string code, Guid cellId, CancellationToken ct, out bool gaveUp)
+    {
+        gaveUp = false;
+        var accepted = false;
+        try
+        {
+            var original = _stateManager!.CreateScript(code, _globals?.GetType());
+            var compilation = original.GetCompilation();
+            if (compilation.GetDiagnostics(ct).Any(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error))
+                return null;
+
+            accepted = true;
+
+            // Reading a variable to show it can be what breaks the build, in a corner the analysis
+            // did not foresee. Stopping without variables is still worth having.
+            foreach (var captureVariables in new[] { true, false })
+            {
+                var plan = CSharpCellInstrumenter.Analyze(compilation, code, captureVariables, ct);
+                if (plan is null)
+                    break;
+
+                // Imports, a type, a function written as one expression: declarations and nothing
+                // else. There is no line to stop on, and nothing has gone wrong.
+                if (plan.Probes.Length == 0)
+                    return null;
+
+                var unit = debug.CreateUnit(cellId, code, plan.Probes, plan.Methods, out var handle);
+                var script = _stateManager.CreateScript(plan.Emit(handle), _globals?.GetType());
+                if (!script.Compile(ct).Any(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error))
+                    return (script, unit);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+        }
+
+        // An ordinary run accepts the cell and it has statements to stop at, so being unable to
+        // add its checks is the debugger's own shortfall and worth saying.
+        gaveUp = accepted;
+        return null;
+    }
+
+    /// <summary>
+    /// Puts one of a cell's console streams into the cell. An ordinary run does that once, when it
+    /// ends. A cell stopped at a breakpoint has not ended, and what it printed on the way there is
+    /// part of what the user stopped to look at, so a debugged run also shows the text each time
+    /// the cell stops. It is one block that grows, and the cell ends up holding the same text an
+    /// ordinary run would have left.
+    /// </summary>
+    private sealed class ConsoleBlock
+    {
+        private readonly object _gate = new();
+        private readonly IExecutionContext _context;
+        private readonly CellConsoleWriter _writer;
+        private readonly string _blockId;
+        private readonly Func<string, CellOutput> _toOutput;
+
+        private int _shownLength;
+        private bool _shown;
+        private bool _closed;
+
+        public ConsoleBlock(
+            IExecutionContext context, CellConsoleWriter writer, string blockId, Func<string, CellOutput> toOutput)
+        {
+            _context = context;
+            _writer = writer;
+            _blockId = blockId;
+            _toOutput = toOutput;
+        }
+
+        /// <summary>
+        /// Shows what the cell has written so far. Called as the cell stops, on the thread that is
+        /// stopping.
+        /// </summary>
+        public void ShowSoFar()
+        {
+            lock (_gate)
+            {
+                if (_closed) return;
+
+                // Text is only ever added, so the same length is the same text.
+                var text = _writer.ReadWhileRunning();
+                if (text.Length == _shownLength) return;
+
+                try
+                {
+                    _context.UpdateOutputAsync(_blockId, _toOutput(text)).GetAwaiter().GetResult();
+                }
+                catch (NotSupportedException)
+                {
+                    // This host cannot change an output it has already been given. The text
+                    // arrives when the cell ends, as it does in an ordinary run.
+                    _closed = true;
+                    return;
+                }
+
+                _shown = true;
+                _shownLength = text.Length;
+            }
+        }
+
+        /// <summary>
+        /// Writes the stream's whole text now that the run has ended. Returns the output, or
+        /// <c>null</c> when the cell wrote nothing to this stream.
+        /// </summary>
+        public async Task<CellOutput?> FinishAsync()
+        {
+            bool shown;
+            lock (_gate)
+            {
+                // A thread the cell left running can still reach a breakpoint. From here on it
+                // has nothing to add: the text below is the last word.
+                _closed = true;
+                shown = _shown;
+            }
+
+            var text = _writer.ReadWhileRunning();
+            if (text.Length == 0) return null;
+
+            var output = _toOutput(text);
+            if (shown)
+                await _context.UpdateOutputAsync(_blockId, output).ConfigureAwait(false);
+            else
+                await _context.WriteOutputAsync(output).ConfigureAwait(false);
+
+            return output;
+        }
+    }
+
     public async Task<IReadOnlyList<Completion>> GetCompletionsAsync(string code, int cursorPosition)
     {
         ThrowIfDisposed();
@@ -427,6 +675,8 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider
         _workspaceManager = null;
         _resolver = null;
         _globals = null;
+        _debug?.Release();
+        _debug = null;
         _executionLock.Dispose();
     }
 
