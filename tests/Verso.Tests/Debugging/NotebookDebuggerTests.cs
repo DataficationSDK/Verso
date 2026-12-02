@@ -253,6 +253,52 @@ public sealed class NotebookDebuggerTests
     }
 
     [TestMethod]
+    public async Task WhatACSharpCellPrinted_IsInItsOutputWhileItIsStopped_AndOnceAtTheEnd()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "csharp";
+        scaffold.RegisterKernel(new CSharpKernel());
+        var cell = scaffold.AddCell(source: "Console.Write(\"loaded;\");\nvar b = 2;\nConsole.Write(\"done\");");
+
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(cell.Id, new[] { 2 });
+
+        var running = Task.Run(() => scaffold.ExecuteCellAsync(cell.Id));
+        await WaitUntil(() => scaffold.Debugger.CurrentStop is not null);
+
+        CollectionAssert.AreEqual(new[] { "loaded;" }, cell.Outputs.Select(o => o.Content).ToArray());
+
+        scaffold.Debugger.Resume(DebugResumeAction.Continue);
+        var result = await running.WaitAsync(Patience);
+
+        // The block that was showing has grown, and nothing was added beside it.
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Success, result.Status);
+        CollectionAssert.AreEqual(new[] { "loaded;done" }, cell.Outputs.Select(o => o.Content).ToArray());
+    }
+
+    [TestMethod]
+    public async Task StoppingACSharpCell_LeavesWhatItPrintedInItsOutput()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "csharp";
+        scaffold.RegisterKernel(new CSharpKernel());
+        var cell = scaffold.AddCell(source: "Console.Write(\"loaded\");\nvar b = 2;\nConsole.Write(\"never\");");
+
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(cell.Id, new[] { 2 });
+
+        using var cts = new CancellationTokenSource();
+        var running = Task.Run(() => scaffold.ExecuteCellAsync(cell.Id, cts.Token));
+        await WaitUntil(() => scaffold.Debugger.CurrentStop is not null);
+
+        cts.Cancel();
+        var result = await running.WaitAsync(Patience);
+
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Cancelled, result.Status);
+        CollectionAssert.AreEqual(new[] { "loaded" }, cell.Outputs.Select(o => o.Content).ToArray());
+    }
+
+    [TestMethod]
     public async Task AKernelThatCannotPause_RunsAsUsualWithDebuggingOn()
     {
         await using var scaffold = new Verso.Scaffold();

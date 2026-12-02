@@ -453,6 +453,138 @@ public sealed class CSharpKernelDebugTests
     }
 
     [TestMethod]
+    public async Task ACellThatOnlyDeclares_RunsWithoutANoteAboutDebugging()
+    {
+        foreach (var cell in new[]
+                 {
+                     "using System.Text.Json;",
+                     "int Sq(int x) => x * x;",
+                     "record Point(int X, int Y);",
+                     "// nothing to run here",
+                 })
+        {
+            var context = new StubExecutionContext();
+            var session = new FakeDebugSession().SetBreakpoints(context.CellId, 1);
+
+            AssertNoError(await _kernel.DebugAsync(cell, context, session));
+
+            Assert.AreEqual(0, session.Stops.Count, cell);
+            Assert.AreEqual(0, context.WrittenOutputs.Count,
+                $"A cell with no line to stop on has nothing to say about debugging: {cell}");
+        }
+
+        // What those cells declared is there for the next one.
+        var outputs = await _kernel.ExecuteAsync("Sq(4) + new Point(1, 2).Y", new StubExecutionContext());
+        AssertNoError(outputs);
+        Assert.AreEqual("18", outputs[^1].Content);
+    }
+
+    [TestMethod]
+    public async Task WhatACellPrinted_IsInTheCellWhileItIsStopped()
+    {
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 2, 4);
+        var shownAtStops = new List<string>();
+        session.OnStop = _ => shownAtStops.Add(context.UpdatedOutputs.LastOrDefault().Output?.Content ?? "");
+
+        var outputs = await _kernel.DebugAsync(
+            "Console.Write(\"loaded;\");\nvar b = 2;\nConsole.Write(\"half;\");\nConsole.Write(\"done\");",
+            context, session);
+
+        AssertNoError(outputs);
+        CollectionAssert.AreEqual(new[] { "loaded;", "loaded;half;" }, shownAtStops);
+
+        // One block that grew. It ends up holding what an ordinary run leaves, and the text is
+        // written nowhere else, so the cell does not show it twice.
+        Assert.AreEqual(1, context.UpdatedOutputs.Select(u => u.OutputBlockId).Distinct().Count());
+        Assert.AreEqual("loaded;half;done", outputs.Single().Content);
+        Assert.AreSame(outputs.Single(), context.UpdatedOutputs[^1].Output);
+        Assert.AreEqual(0, context.WrittenOutputs.Count);
+    }
+
+    [TestMethod]
+    public async Task ACellThatNeverStops_WritesWhatItPrintedOnce_AsAnOrdinaryRunDoes()
+    {
+        var context = new StubExecutionContext();
+
+        var outputs = await _kernel.DebugAsync(
+            "Console.Write(\"out\");\nConsole.Error.Write(\"err\");", context, new FakeDebugSession());
+
+        AssertNoError(outputs);
+        CollectionAssert.AreEqual(new[] { "out", "err" }, outputs.Select(o => o.Content).ToArray());
+        CollectionAssert.AreEqual(outputs.ToArray(), context.WrittenOutputs);
+        Assert.AreEqual(0, context.UpdatedOutputs.Count);
+    }
+
+    [TestMethod]
+    public async Task StoppingACell_KeepsWhatItPrintedBeforeTheStop()
+    {
+        using var cts = new CancellationTokenSource();
+        var context = new StubExecutionContext { CancellationToken = cts.Token };
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 2);
+        session.OnStop = _ => cts.Cancel();
+
+        await Assert.ThrowsExceptionAsync<OperationCanceledException>(
+            () => _kernel.DebugAsync(
+                "Console.Write(\"loaded\");\nvar b = 2;\nConsole.Write(\"never\");", context, session));
+
+        Assert.AreEqual("loaded", context.UpdatedOutputs.Single().Output.Content);
+    }
+
+    [TestMethod]
+    public async Task StoppingARerunOfACell_LeavesItsBreakpointsWorking()
+    {
+        const string defining = "int Compute(int x)\n{\n    var y = x * 2;\n    return y;\n}\nvar first = Compute(1);";
+        var cellId = Guid.NewGuid();
+        AssertNoError(await _kernel.DebugAsync(
+            defining, new StubExecutionContext { CellId = cellId }, new FakeDebugSession()));
+
+        // The cell is run again and the user stops it part way. Nothing that run declared is kept,
+        // so Compute is still the function the first run left behind.
+        using var cts = new CancellationTokenSource();
+        var rerun = new FakeDebugSession().SetBreakpoints(cellId, 3);
+        rerun.OnStop = _ => cts.Cancel();
+        await Assert.ThrowsExceptionAsync<OperationCanceledException>(
+            () => _kernel.DebugAsync(
+                defining, new StubExecutionContext { CellId = cellId, CancellationToken = cts.Token }, rerun));
+
+        var session = new FakeDebugSession().SetBreakpoints(cellId, 3);
+        var outputs = await _kernel.DebugAsync("Compute(5)", new StubExecutionContext(), session);
+
+        AssertNoError(outputs);
+        Assert.AreEqual("10", outputs[^1].Content);
+        Assert.AreEqual(1, session.Stops.Count, "The function in use still answers to its cell's breakpoints.");
+        Assert.AreEqual(3, session.Stops[0].Frames[0].Line);
+    }
+
+    [TestMethod]
+    public async Task AStoppedRerunOfEditedText_DoesNotStopInTheOlderCode()
+    {
+        const string original = "int Compute(int x)\n{\n    var y = x * 2;\n    return y;\n}\nvar first = Compute(1);";
+        const string edited = "// a line added above\n" + original;
+        var cellId = Guid.NewGuid();
+        AssertNoError(await _kernel.DebugAsync(
+            original, new StubExecutionContext { CellId = cellId }, new FakeDebugSession()));
+
+        using var cts = new CancellationTokenSource();
+        var rerun = new FakeDebugSession().SetBreakpoints(cellId, 4);
+        rerun.OnStop = _ => cts.Cancel();
+        await Assert.ThrowsExceptionAsync<OperationCanceledException>(
+            () => _kernel.DebugAsync(
+                edited, new StubExecutionContext { CellId = cellId, CancellationToken = cts.Token }, rerun));
+
+        // The function in use is the one compiled from the older text, where line 4 is a different
+        // statement. The lines on screen belong to the edited text, so the older code stays quiet
+        // rather than stopping somewhere the editor does not show.
+        var session = new FakeDebugSession().SetBreakpoints(cellId, 4);
+        var outputs = await _kernel.DebugAsync("Compute(5)", new StubExecutionContext(), session);
+
+        AssertNoError(outputs);
+        Assert.AreEqual("10", outputs[^1].Content);
+        Assert.AreEqual(0, session.Stops.Count);
+    }
+
+    [TestMethod]
     public void Values_AreDescribedBriefly()
     {
         Assert.AreEqual("null", Verso.Kernels.Debugging.CSharpDebugController.DescribeValue(null));

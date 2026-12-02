@@ -33,7 +33,9 @@ internal static class CSharpCellInstrumenter
     private const int MaxCapturedPerStatement = 96;
 
     /// <summary>
-    /// Works out where a cell can stop. Returns <c>null</c> when the cell has no statement to stop at.
+    /// Works out where a cell can stop. A cell with no statement to stop at, one that only declares
+    /// things, gives a plan with no probes. Returns <c>null</c> when the cell's own text cannot be
+    /// picked out of the compilation, which leaves nothing to analyze.
     /// </summary>
     /// <param name="compilation">The cell compiled as a script submission, earlier cells included.</param>
     /// <param name="code">The cell's text, used to pick its tree out of the compilation.</param>
@@ -57,7 +59,7 @@ internal static class CSharpCellInstrumenter
 
         var analysis = new Analysis(compilation.GetSemanticModel(tree), root, captureVariables, cancellationToken);
         analysis.Run();
-        return analysis.Sites.Count == 0 ? null : new Plan(root, analysis);
+        return new Plan(root, analysis);
     }
 
     /// <summary>

@@ -38,6 +38,7 @@ internal sealed class CSharpDebugController
     private readonly object _pauseLock = new();
 
     private IDebugSession? _session;
+    private Action? _beforeStop;
     private CancellationToken _runToken;
 
     private volatile int _mode;
@@ -49,17 +50,20 @@ internal sealed class CSharpDebugController
     /// it can be written, so this comes first and <see cref="Adopt"/> follows once the code is
     /// known to compile.
     /// </summary>
-    public DebugUnit CreateUnit(Guid cellId, ProbeInfo[] probes, string[] methods, out int handle)
+    public DebugUnit CreateUnit(Guid cellId, string source, ProbeInfo[] probes, string[] methods, out int handle)
     {
-        var unit = new DebugUnit(this, cellId, probes, methods);
+        var unit = new DebugUnit(this, cellId, source, probes, methods);
         lock (_unitsLock) _created.Add(unit);
         handle = CellProbes.Register(unit);
         return unit;
     }
 
     /// <summary>
-    /// Takes on a cell that is about to run. An earlier compilation of the same cell stops taking
-    /// breakpoints, since the lines the user sees now belong to the newer text.
+    /// Takes on a cell that is about to run. An earlier compilation of different text stops taking
+    /// breakpoints here, since the lines the user sees now belong to the newer text. An earlier
+    /// compilation of the same text goes on taking them until this run has finished: should the
+    /// run be stopped or fail, that earlier one is still the code in use, and its lines are still
+    /// the ones on screen.
     /// </summary>
     public void Adopt(DebugUnit unit)
     {
@@ -67,9 +71,8 @@ internal sealed class CSharpDebugController
         {
             foreach (var earlier in _units)
             {
-                if (earlier.CellId != unit.CellId || earlier.Superseded) continue;
-                earlier.Superseded = true;
-                earlier.ClearBreaks();
+                if (earlier.CellId == unit.CellId && !earlier.Superseded && earlier.Source != unit.Source)
+                    earlier.Retire();
             }
             _units.Add(unit);
         }
@@ -78,12 +81,46 @@ internal sealed class CSharpDebugController
     }
 
     /// <summary>
+    /// Called when a run of a cell has finished and what it declared has replaced what earlier
+    /// runs of that cell declared. Those earlier compilations stop taking breakpoints.
+    /// </summary>
+    /// <param name="cellId">The cell that ran.</param>
+    /// <param name="unit">The compilation that ran, or <c>null</c> when the cell ran without checks.</param>
+    public void Completed(Guid cellId, DebugUnit? unit)
+    {
+        lock (_unitsLock)
+        {
+            foreach (var earlier in _units)
+            {
+                if (earlier.CellId == cellId && !earlier.Superseded && !ReferenceEquals(earlier, unit))
+                    earlier.Retire();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Called when a run ended early, stopped by the user or thrown out of. Nothing it declared
+    /// was kept, so its compilation is not the code in use and takes no more breakpoints.
+    /// </summary>
+    public void Abandoned(DebugUnit unit)
+    {
+        lock (_unitsLock) unit.Retire();
+    }
+
+    /// <summary>
     /// Starts a debugged run. Breakpoints are read now and again whenever they change.
     /// </summary>
-    public void BeginRun(IDebugSession session, IExecutionContext context)
+    /// <param name="session">Where stops are reported and breakpoints are read from.</param>
+    /// <param name="context">The run's context, whose token ends a stop.</param>
+    /// <param name="beforeStop">
+    /// Called on the cell's own thread each time it is about to stop, so the kernel can put what
+    /// the cell has printed so far in front of the user.
+    /// </param>
+    public void BeginRun(IDebugSession session, IExecutionContext context, Action? beforeStop = null)
     {
         _runToken = context.CancellationToken;
         _mode = Running;
+        _beforeStop = beforeStop;
         _session = session;
         session.BreakpointsChanged += RebindBreakpoints;
         RebindBreakpoints();
@@ -93,6 +130,7 @@ internal sealed class CSharpDebugController
     {
         var session = _session;
         _session = null;
+        _beforeStop = null;
         _mode = Running;
         if (session is not null)
             session.BreakpointsChanged -= RebindBreakpoints;
@@ -187,6 +225,9 @@ internal sealed class CSharpDebugController
             {
                 t_describing = false;
             }
+
+            // What the cell printed on its way here is part of what the user is stopping to look at.
+            _beforeStop?.Invoke();
 
             // The cell's own thread waits here. It has nothing else to do until the user decides,
             // and blocking is what keeps the rest of the cell from running.

@@ -153,10 +153,12 @@ internal sealed class DebugUnit
     private bool[] _breaks;
     private CSharpDebugController _controller;
 
-    public DebugUnit(CSharpDebugController controller, Guid cellId, ProbeInfo[] probes, string[] methods)
+    public DebugUnit(
+        CSharpDebugController controller, Guid cellId, string source, ProbeInfo[] probes, string[] methods)
     {
         _controller = controller;
         CellId = cellId;
+        Source = source;
         Probes = probes;
         Methods = methods;
         _breaks = new bool[probes.Length];
@@ -172,10 +174,28 @@ internal sealed class DebugUnit
     public CellFrame Root { get; }
 
     /// <summary>
-    /// Set once the cell has been run again. The older code can still be running, in a function a
+    /// The cell's text as it was compiled, which is what tells a later run of the same cell
+    /// whether the lines the user sees are still this unit's lines. Dropped once the unit is
+    /// retired, when nothing asks any more.
+    /// </summary>
+    public string? Source { get; private set; }
+
+    /// <summary>
+    /// Set once the unit takes no more breakpoints: the cell has been run again and this is no
+    /// longer the code its text stands for. The older code can still be running, in a function a
     /// later cell kept hold of, but the breakpoints the user sees belong to the newer text.
     /// </summary>
-    public bool Superseded { get; set; }
+    public bool Superseded { get; private set; }
+
+    /// <summary>
+    /// Stops the unit taking breakpoints, for good.
+    /// </summary>
+    public void Retire()
+    {
+        Superseded = true;
+        Source = null;
+        ClearBreaks();
+    }
 
     /// <summary>One flag per statement. Replaced whole, never written in place.</summary>
     public bool[] Breaks => Volatile.Read(ref _breaks);
@@ -197,6 +217,7 @@ internal sealed class DebugUnit
     public void Detach()
     {
         Volatile.Write(ref _controller, CSharpDebugController.Inert);
+        Source = null;
         SetBreaks(Array.Empty<bool>());
         Probes = Array.Empty<ProbeInfo>();
         Methods = Array.Empty<string>();
