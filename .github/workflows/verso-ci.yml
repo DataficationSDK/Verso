@@ -203,10 +203,9 @@ jobs:
           dotnet-version: "10.0.x"
 
       # Builds the CLI it serves from along with the tests, so the run always serves this commit.
+      # No failure trace is recorded: with MOTUS_FAILURES_TRACE on, headless Chrome goes seconds
+      # between frames, which slows every test and lets a wait that needs a redraw time out.
       - name: Run browser tests
-        env:
-          MOTUS_FAILURES_TRACE: "true"
-          MOTUS_FAILURES_TRACE_PATH: ${{ github.workspace }}/TestResults/traces
         run: >-
           dotnet test tests/Verso.E2E.Tests/Verso.E2E.Tests.csproj
           --configuration Release
@@ -214,14 +213,12 @@ jobs:
           --logger "console;verbosity=normal"
           --results-directory TestResults
 
-      - name: Upload test results and failure traces
+      - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: browser-test-results
-          path: |
-            TestResults/**/*.trx
-            TestResults/traces/*.zip
+          path: TestResults/**/*.trx
           if-no-files-found: ignore
 
   python-host:
