@@ -222,7 +222,191 @@ public sealed class CellDebuggingTests : MotusTestBase
         await WaitForTextAsync(".verso-debug-breakpoint-row", "Cell 2, line 2");
     }
 
+    [TestMethod]
+    public async Task Breakpoints_FollowTheirCode_ThroughEditsMadeWhileDebuggingIsOff()
+    {
+        await OpenAsync();
+        await TurnDebuggingOnAsync();
+
+        // The second cell calls a function this one defines, so it is run before anything else.
+        await RunCellAsync(0);
+        await WaitForCellStatusAsync(0, "success");
+
+        await ClickMarginAsync(cellIndex: 1, line: 4);
+        await WaitForTextAsync(".verso-debug-breakpoint-row", "Cell 2, line 4");
+
+        await Page.Locator(".verso-debug-panel button", new LocatorOptions { HasText = "Turn off debugging" }).ClickAsync();
+        await WaitForAsync("(" + EditorFor(1) + ").getLayoutInfo().glyphMarginWidth === 0", "the breakpoint margin to go");
+
+        // Out of sight, but still held by the editor so that it moves with the text.
+        await WaitForAsync(MarkedLines(1) + " === ''", "the breakpoint to stop being drawn");
+        Assert.AreEqual("4", await Page.EvaluateAsync<string>(HeldLines(1)));
+
+        // Five lines put in above it by an edit, as typing does, rather than by replacing the whole text.
+        await Page.EvaluateAsync<JsonElement>(
+            "(() => { const ed = " + EditorFor(1) + ";"
+            + " ed.executeEdits('test', [{ range: new monaco.Range(1, 1, 1, 1), text: '// one\\n// two\\n// three\\n// four\\n// five\\n' }]);"
+            + " return { done: true }; })()");
+        await WaitForAsync(HeldLines(1) + " === '9'", "the hidden breakpoint to move down with its code");
+        Assert.AreEqual("", await Page.EvaluateAsync<string>(MarkedLines(1)), "Nothing should be drawn while debugging is off.");
+
+        // Back on, the mark and what the notebook holds are on the statement it was set on.
+        await Page.Locator(".verso-debug-panel button", new LocatorOptions { HasText = "Turn on debugging" }).ClickAsync();
+        await WaitForTextAsync(".verso-debug-status", "Waiting for a breakpoint");
+        await WaitForAsync(MarkedLines(1) + " === '9'", "the breakpoint to be drawn on its own code");
+        await WaitForTextAsync(".verso-debug-breakpoint-row", "Cell 2, line 9");
+        Assert.AreEqual(1, await CountAsync(".verso-debug-breakpoint-row"));
+        Assert.AreEqual(
+            "total += Square(i + seed);",
+            await Page.EvaluateAsync<string>("(" + EditorFor(1) + ").getModel().getLineContent(9).trim()"));
+
+        // And the kernel is given that line: the run stops there.
+        await RunCellAsync(1);
+        await WaitForTextAsync(".verso-debug-status", "Stopped at a breakpoint", RunTimeoutMs);
+        await WaitForTextAsync(".verso-debug-status", "Cell 2, line 9");
+
+        await Page.Locator(".verso-debug-breakpoint-remove").ClickAsync();
+        await WaitForAsync("document.querySelectorAll('.verso-debug-breakpoint-row').length === 0", "the breakpoint to be removed");
+        await ControlAsync("Continue");
+        await WaitForCellStatusAsync(1, "success");
+    }
+
+    [TestMethod]
+    public async Task DebuggingOff_DeletingALineAndUndoing_LeavesTheBreakpointsWhereTheyWere()
+    {
+        // Deleting the line takes the first character the mark is anchored to, which pushes the
+        // mark onto the next line, and the undo that brings the line back does not bring the mark.
+        await SetBreakpointsOnTwoAndFourThenTurnDebuggingOffAsync();
+
+        await EditAsync(1, "ed.executeEdits('test', [{ range: new monaco.Range(4, 1, 5, 1), text: '' }]);");
+        await EditAsync(1, "ed.trigger('keyboard', 'undo', null);");
+        await WaitForAsync("(" + EditorFor(1) + ").getValue() === " + JsonSerializer.Serialize(Calling), "the undo to bring the line back");
+
+        await TurnDebuggingBackOnAndExpectAsync(2, 4);
+    }
+
+    [TestMethod]
+    public async Task DebuggingOff_CuttingTheWholeTextAndPastingItBack_KeepsEveryBreakpoint()
+    {
+        await SetBreakpointsOnTwoAndFourThenTurnDebuggingOffAsync();
+
+        await EditAsync(1, "const text = model.getValue();"
+            + " ed.executeEdits('test', [{ range: model.getFullModelRange(), text: '' }]);"
+            + " ed.executeEdits('test', [{ range: new monaco.Range(1, 1, 1, 1), text: text }]);");
+        await WaitForAsync(HeldLines(1) + " === '2,4'", "the hidden breakpoints to be back on their lines");
+
+        await TurnDebuggingBackOnAndExpectAsync(2, 4);
+    }
+
+    [TestMethod]
+    public async Task DebuggingOff_PastingOverTheWholeText_KeepsTheBreakpointsOnTheirLineNumbers()
+    {
+        // Nothing says where each statement went, so they stay on the lines they were on.
+        await SetBreakpointsOnTwoAndFourThenTurnDebuggingOffAsync();
+
+        await EditAsync(1, "ed.executeEdits('test', [{ range: model.getFullModelRange(), text: '// revised\\n' + model.getValue() }]);");
+        await WaitForAsync(HeldLines(1) + " === '2,4'", "the hidden breakpoints to stay on their lines");
+
+        await TurnDebuggingBackOnAndExpectAsync(2, 4);
+    }
+
+    [TestMethod]
+    public async Task DebuggingOff_TextReplacedByALineAndThenRestored_KeepsEveryBreakpoint()
+    {
+        await SetBreakpointsOnTwoAndFourThenTurnDebuggingOffAsync();
+
+        await ReplaceTextAsync(1, "var only = 1;");
+        await WaitForAsync(HeldLines(1) + " === ''", "the breakpoints to have no line to be on");
+        await ReplaceTextAsync(1, Calling);
+        await WaitForAsync(HeldLines(1) + " === '2,4'", "the breakpoints to be back once their lines are");
+
+        await TurnDebuggingBackOnAndExpectAsync(2, 4);
+    }
+
+    [TestMethod]
+    public async Task DebuggingOff_BreakpointsPastTheEnd_AreGivenUpWhenDebuggingComesBackOn()
+    {
+        await SetBreakpointsOnTwoAndFourThenTurnDebuggingOffAsync();
+
+        await ReplaceTextAsync(1, "var only = 1;\nonly");
+        await WaitForAsync(HeldLines(1) + " === '2'", "the breakpoint on the second line to stay");
+
+        await TurnDebuggingBackOnAndExpectAsync(2);
+    }
+
+    [TestMethod]
+    public async Task DebuggingOn_DeletingALineAndUndoing_PutsTheBreakpointBack()
+    {
+        await OpenAsync();
+        await TurnDebuggingOnAsync();
+        await ClickMarginAsync(cellIndex: 1, line: 4);
+        await WaitForTextAsync(".verso-debug-breakpoint-row", "Cell 2, line 4");
+
+        await EditAsync(1, "ed.executeEdits('test', [{ range: new monaco.Range(4, 1, 5, 1), text: '' }]);");
+        await EditAsync(1, "ed.trigger('keyboard', 'undo', null);");
+        await WaitForAsync("(" + EditorFor(1) + ").getValue() === " + JsonSerializer.Serialize(Calling), "the undo to bring the line back");
+
+        await WaitForAsync(MarkedLines(1) + " === '4'", "the breakpoint to be back on its line");
+        await WaitForAsync(BreakpointRows + " === 'Cell 2, line 4'", "the notebook to hold the line it is back on");
+    }
+
+    [TestMethod]
+    public async Task DebuggingOn_UndoingAnEditMadeBeforeABreakpointWasSet_KeepsThatBreakpoint()
+    {
+        // Undo puts back the text, not the reader's later clicks in the margin.
+        await OpenAsync();
+        await TurnDebuggingOnAsync();
+        await ClickMarginAsync(cellIndex: 1, line: 4);
+        await WaitForTextAsync(".verso-debug-breakpoint-row", "Cell 2, line 4");
+
+        await EditAsync(1, "ed.executeEdits('test', [{ range: new monaco.Range(1, 1, 1, 1), text: '// note\\n' }]);");
+        await WaitForAsync(MarkedLines(1) + " === '5'", "the breakpoint to move down with its code");
+        await ClickMarginAsync(cellIndex: 1, line: 2);
+        await WaitForAsync(BreakpointRows + " === 'Cell 2, line 2|Cell 2, line 5'", "the second breakpoint to be listed");
+
+        await EditAsync(1, "ed.trigger('keyboard', 'undo', null);");
+        await WaitForAsync(MarkedLines(1) + " === '1,4'", "both breakpoints to move back up with their code");
+        await WaitForAsync(BreakpointRows + " === 'Cell 2, line 1|Cell 2, line 4'", "the notebook to hold both");
+    }
+
     // ── Helpers ────────────────────────────────────────────────────────
+
+    private async Task SetBreakpointsOnTwoAndFourThenTurnDebuggingOffAsync()
+    {
+        await OpenAsync();
+        await TurnDebuggingOnAsync();
+
+        await ClickMarginAsync(cellIndex: 1, line: 2);
+        await WaitForTextAsync(".verso-debug-breakpoint-row", "Cell 2, line 2");
+        await ClickMarginAsync(cellIndex: 1, line: 4);
+        await WaitForAsync(BreakpointRows + " === 'Cell 2, line 2|Cell 2, line 4'", "both breakpoints to be listed");
+
+        await Page.Locator(".verso-debug-panel button", new LocatorOptions { HasText = "Turn off debugging" }).ClickAsync();
+        await WaitForAsync("(" + EditorFor(1) + ").getLayoutInfo().glyphMarginWidth === 0", "the breakpoint margin to go");
+        await WaitForAsync(HeldLines(1) + " === '2,4'", "the breakpoints to be held out of sight");
+    }
+
+    private async Task TurnDebuggingBackOnAndExpectAsync(params int[] lines)
+    {
+        await Page.Locator(".verso-debug-panel button", new LocatorOptions { HasText = "Turn on debugging" }).ClickAsync();
+        await WaitForTextAsync(".verso-debug-status", "Waiting for a breakpoint");
+
+        var marked = string.Join(",", lines);
+        var rows = string.Join("|", lines.Select(line => "Cell 2, line " + line));
+        await WaitForAsync(MarkedLines(1) + " === '" + marked + "'", "the breakpoints to be drawn on lines " + marked);
+        await WaitForAsync(BreakpointRows + " === '" + rows + "'", "the notebook to hold lines " + marked);
+    }
+
+    // The Debug panel's breakpoint rows, as "Cell 2, line 2|Cell 2, line 4".
+    private const string BreakpointRows =
+        "Array.from(document.querySelectorAll('.verso-debug-breakpoint-row .verso-debug-frame-name'))"
+        + ".map(e => e.innerText.trim()).join('|')";
+
+    // Runs script against the n-th cell's editor, with it as `ed` and its text as `model`.
+    private Task EditAsync(int cellIndex, string script)
+        => Page.EvaluateAsync<JsonElement>(
+            "(() => { const ed = " + EditorFor(cellIndex) + "; const model = ed.getModel(); "
+            + script + " return { done: true }; })()");
 
     private ILocator DebugToggle => Page.Locator("button.verso-toolbar-toggle[aria-label='Debug']");
 
@@ -254,6 +438,12 @@ public sealed class CellDebuggingTests : MotusTestBase
     private static string MarkedLines(int cellIndex) =>
         "(" + EditorFor(cellIndex) + ").getModel().getAllDecorations()"
         + ".filter(d => d.options.glyphMarginClassName === 'verso-debug-breakpoint')"
+        + ".map(d => d.range.startLineNumber).sort((a, b) => a - b).join(',')";
+
+    // The lines of the n-th cell the editor holds a breakpoint on, drawn or not.
+    private static string HeldLines(int cellIndex) =>
+        "(" + EditorFor(cellIndex) + ").getModel().getAllDecorations()"
+        + ".filter(d => d.options.description === 'verso-breakpoint')"
         + ".map(d => d.range.startLineNumber).sort((a, b) => a - b).join(',')";
 
     // Sets a cell's text the way the notebook does when the change comes from outside the editor.

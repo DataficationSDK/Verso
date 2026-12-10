@@ -736,6 +736,9 @@ window.versoMonaco = (function () {
             reportedAt: 0,
             heldBack: null,      // what .NET asked for while an answer to a newer report was due
             heldBackTimer: 0,
+            history: null,       // version of the text → its breakpoint lines, so undo can put them back
+            versionId: 0,        // the version of the text the breakpoints were last settled for
+            textLength: -1,      // how long the text was then, to tell when an edit replaced all of it
             dotnetRef: null
         });
     }
@@ -776,19 +779,27 @@ window.versoMonaco = (function () {
     }
 
     // Anchored to the first character of the line's code rather than to the line, so a line
-    // break typed in front of that code carries the breakpoint down with it.
-    function breakpointDecoration(model, line) {
+    // break typed in front of that code carries the breakpoint down with it. While debugging is
+    // off the mark is kept with nothing drawn for it, so it still moves with every edit and is
+    // on its own code again when debugging comes back on.
+    function breakpointDecoration(model, line, visible) {
         const column = model.getLineFirstNonWhitespaceColumn(line);
+        const options = {
+            description: 'verso-breakpoint',
+            stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
+        };
+        if (visible) options.glyphMarginClassName = 'verso-debug-breakpoint';
         return {
             range: column > 0
                 ? new monaco.Range(line, column, line, column + 1)
                 : new monaco.Range(line, 1, line, 1),
-            options: {
-                description: 'verso-breakpoint',
-                glyphMarginClassName: 'verso-debug-breakpoint',
-                stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
-            }
+            options: options
         };
+    }
+
+    function setBreakpointMarks(state, model, lines) {
+        const visible = !!state.wanted.enabled;
+        state.breakpoints.set(lines.map(function (line) { return breakpointDecoration(model, line, visible); }));
     }
 
     function wholeLineDecoration(line, lineClass, glyphClass) {
@@ -854,7 +865,8 @@ window.versoMonaco = (function () {
         const wanted = state.wanted;
         const lineCount = model.getLineCount();
 
-        if (state.shown !== wanted.enabled) {
+        const toggled = state.shown !== wanted.enabled;
+        if (toggled) {
             state.shown = wanted.enabled;
             editor.updateOptions({ glyphMargin: wanted.enabled });
             if (state.enabledKey) state.enabledKey.set(wanted.enabled);
@@ -862,12 +874,23 @@ window.versoMonaco = (function () {
         }
 
         // Left alone when they already stand where they are wanted, so marks that have moved
-        // with an edit are not reset to the lines they were first put on.
-        const lines = wanted.enabled ? cleanLines(wanted.breakpoints, lineCount) : [];
-        if (!sameLines(lines, breakpointLines(state, lineCount))
+        // with an edit are not reset to the lines they were first put on. Kept while debugging
+        // is off as well, and redrawn in place when it is turned on or off to show or hide them.
+        const lines = cleanLines(wanted.breakpoints, lineCount);
+        if (toggled || !sameLines(lines, breakpointLines(state, lineCount))
             || state.breakpoints.length !== lines.length) {
-            state.breakpoints.set(lines.map(function (line) { return breakpointDecoration(model, line); }));
+            setBreakpointMarks(state, model, lines);
         }
+
+        // Lines kept past the end of the text while debugging was off, in case that text came
+        // back, are given up once it is on again and they still have nowhere to go. Only an
+        // editor that was holding them does this. One being drawn for the first time has kept
+        // nothing, and gives up nothing on the strength of the text it happened to start with.
+        if (toggled && state.drawn && wanted.enabled
+            && !sameLines(lines, cleanLines(wanted.breakpoints, Infinity))) {
+            reportBreakpoints(state, lines);
+        }
+        state.drawn = true;
 
         const stopped = wanted.enabled ? cleanLines([wanted.stoppedLine], lineCount)[0] || 0 : 0;
         const marks = [];
@@ -911,9 +934,19 @@ window.versoMonaco = (function () {
         const held = state.heldBack;
         forgetReport(state);
         if (held && debugStates[elementId] === state) {
-            state.wanted = held;
+            takeWanted(state, held);
             applyDebugState(elementId);
         }
+    }
+
+    // Takes what .NET asks for. Lines that differ from those held were changed somewhere else,
+    // such as in the Debug panel, and an undo must not bring back what was there before that,
+    // so the lines remembered for undo are let go.
+    function takeWanted(state, wanted) {
+        if (state.history && !sameLines(cleanLines(wanted.breakpoints, Infinity), cleanLines(state.wanted.breakpoints, Infinity))) {
+            state.history.clear();
+        }
+        state.wanted = wanted;
     }
 
     function toggleBreakpoint(elementId, line) {
@@ -930,32 +963,83 @@ window.versoMonaco = (function () {
         if (at >= 0) lines.splice(at, 1); else lines.push(line);
         lines.sort(function (a, b) { return a - b; });
 
-        // Drawn at once rather than when .NET answers, so the click feels like a click.
-        state.breakpoints.set(lines.map(function (l) { return breakpointDecoration(model, l); }));
+        // Drawn at once rather than when .NET answers, so the click feels like a click. An undo
+        // after this must not take away a breakpoint just set or bring back one just removed.
+        setBreakpointMarks(state, model, lines);
+        state.history.clear();
         reportBreakpoints(state, lines);
     }
 
+    // How many versions of a cell's text its breakpoint lines are remembered for.
+    const breakpointHistoryLimit = 200;
+
+    function rememberBreakpoints(state, versionId, lines) {
+        state.history.set(versionId, lines);
+        if (state.history.size > breakpointHistoryLimit) {
+            state.history.delete(state.history.keys().next().value);
+        }
+    }
+
+    // Whether a single edit took out everything the text held before it, as selecting all and
+    // pasting over it or cutting it does. Measured in the model's own offsets, which count a
+    // line break as the model writes it. Anything put into an empty text replaces all of it.
+    function replacesWholeText(e, previousLength) {
+        const changes = e.changes;
+        return previousLength >= 0 && !!changes && changes.length === 1
+            && changes[0].rangeOffset === 0 && changes[0].rangeLength === previousLength;
+    }
+
     // An edit above a breakpoint moves its mark with the code. .NET is still holding the old
-    // line numbers, and the kernel is given those, so it has to be told.
-    function reportMovedBreakpoints(elementId, replacedWholeText) {
+    // line numbers, and the kernel is given those, so it has to be told. That holds while
+    // debugging is off too, or turning it back on would hand the kernel lines that now hold
+    // other code.
+    function reportMovedBreakpoints(elementId, e) {
         const editor = editors[elementId];
         const state = debugStates[elementId];
         const model = editor && editor.getModel();
-        if (!model || !state || !state.breakpoints || !state.wanted.enabled) return;
+        if (!model || !state || !state.breakpoints) return;
+        e = e || {};
 
         const lineCount = model.getLineCount();
+        const previousLength = state.textLength;
+        state.textLength = model.getValueLength();
 
-        // Replacing the whole text (a reload, a tool rewriting the cell) throws every mark away
-        // with it, which is not the reader removing their breakpoints. They go back on the
-        // lines they were on, since nothing says where their code went, and only those past
-        // the new end are given up.
-        if (replacedWholeText) applyDebugState(elementId);
+        // The lines as they stood before this edit belong to the version of the text it leaves,
+        // which is the version an undo returns to. Monaco does not put marks back on undo, and a
+        // mark whose first character was deleted has already been pushed onto other code.
+        const versionId = model.getAlternativeVersionId();
+        rememberBreakpoints(state, state.versionId, cleanLines(state.wanted.breakpoints, Infinity));
+        state.versionId = versionId;
 
-        const lines = breakpointLines(state, lineCount);
+        // The lines to keep, when this edit says where they belong rather than the marks do.
+        let held = null;
+        if ((e.isUndoing || e.isRedoing) && state.history.has(versionId)) {
+            held = state.history.get(versionId).slice();
+            setBreakpointMarks(state, model, cleanLines(held, lineCount));
+        } else if (e.isFlush || replacesWholeText(e, previousLength)) {
+            // Replacing the whole text (a reload, a tool rewriting the cell, pasting over all of
+            // it) throws every mark away with it, which is not the reader removing their
+            // breakpoints. They go back on the lines they were on, since nothing says where
+            // their code went.
+            held = cleanLines(state.wanted.breakpoints, Infinity);
+            applyDebugState(elementId);
+            setBreakpointMarks(state, model, cleanLines(held, lineCount));
+        }
 
-        // Two marks land on one line when the line between them is deleted.
-        if (state.breakpoints.length !== lines.length) {
-            state.breakpoints.set(lines.map(function (line) { return breakpointDecoration(model, line); }));
+        let lines;
+        if (held) {
+            // Those past the new end are given up while debugging is on. While it is off they
+            // are kept, out of sight, for when the text comes back, as it does when a cut is
+            // pasted back or a rewrite is undone. They go at the next ordinary edit, or when
+            // debugging is turned on and they still do not fit.
+            lines = state.wanted.enabled ? cleanLines(held, lineCount) : held;
+        } else {
+            lines = breakpointLines(state, lineCount);
+
+            // Two marks land on one line when the line between them is deleted.
+            if (state.breakpoints.length !== lines.length) {
+                setBreakpointMarks(state, model, lines);
+            }
         }
 
         if (!sameLines(lines, cleanLines(state.wanted.breakpoints, Infinity))) {
@@ -970,6 +1054,10 @@ window.versoMonaco = (function () {
         state.marks = editor.createDecorationsCollection();
         state.hint = editor.createDecorationsCollection();
         state.shown = false;
+        state.drawn = false;
+        state.history = new Map();
+        state.versionId = editor.getModel().getAlternativeVersionId();
+        state.textLength = editor.getModel().getValueLength();
 
         const glyphMargin = monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN;
         function gutterLine(e) {
@@ -1140,7 +1228,7 @@ window.versoMonaco = (function () {
                         if (!state || !state.applyingValue || editor.hasTextFocus()) {
                             scheduleDiagnostics(elementId);
                         }
-                        reportMovedBreakpoints(elementId, !!(e && e.isFlush));
+                        reportMovedBreakpoints(elementId, e);
                     }
                 });
 
@@ -1509,7 +1597,7 @@ window.versoMonaco = (function () {
                 }
             }
 
-            state.wanted = wanted;
+            takeWanted(state, wanted);
             applyDebugState(elementId);
         },
 

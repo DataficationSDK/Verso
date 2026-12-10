@@ -405,16 +405,17 @@
     private bool ReadDebugState()
     {
         var state = Service.DebugState;
-        var gutter = state.Enabled && SupportsDebugging;
+        var supported = SupportsDebugging;
+        var gutter = state.Enabled && supported;
 
+        // The breakpoints go to the editor while debugging is off as well. It keeps them out of
+        // sight and moves them with the code, so they are where they were set when it comes back on.
         _debugGutter = gutter;
-        _breakpoints = gutter ? state.BreakpointsIn(CellData.Id) : Array.Empty<int>();
+        _breakpoints = supported ? state.BreakpointsIn(CellData.Id) : Array.Empty<int>();
         _stoppedLine = gutter ? state.StoppedLineIn(CellData.Id) : null;
         _callerLines = gutter ? state.CallerLinesIn(CellData.Id) : Array.Empty<int>();
 
-        var signature = gutter
-            ? $"{string.Join(',', _breakpoints)}|{_stoppedLine}|{string.Join(',', _callerLines)}"
-            : "";
+        var signature = $"{gutter}|{string.Join(',', _breakpoints)}|{_stoppedLine}|{string.Join(',', _callerLines)}";
         if (signature == _debugSignature) return false;
         _debugSignature = signature;
         return true;

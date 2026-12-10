@@ -139,15 +139,18 @@ public sealed class MonacoEditorDebugTests : BunitTestContext
     }
 
     [TestMethod]
-    public void GutterOff_IgnoresLineChanges()
+    public void GutterOff_StillSendsBreakpointChanges()
     {
-        // While the gutter is off none of the lines is drawn, so a change to them has nothing
-        // to update.
+        // While the gutter is off the breakpoints are not drawn, but the editor keeps them out of
+        // sight so they move with the code, and so it has to know where they are.
         var cut = Render();
 
         cut.SetParametersAndRender(p => p.Add(e => e.Breakpoints, new[] { 2 }));
 
-        Assert.AreEqual(0, SetDebugStateCalls().Count);
+        var call = SetDebugStateCalls().Single();
+        var debug = AsJson(call.Arguments[1]);
+        Assert.IsFalse(debug.GetProperty("enabled").GetBoolean());
+        CollectionAssert.AreEqual(new[] { 2 }, Ints(debug.GetProperty("breakpoints")));
     }
 
     [TestMethod]
