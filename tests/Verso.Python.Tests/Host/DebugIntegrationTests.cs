@@ -255,6 +255,48 @@ public sealed class DebugIntegrationTests
     }
 
     [TestMethod]
+    public async Task RestartingTheKernel_EndsAStoppedPythonCell_WithoutRunningTheRestOfIt()
+    {
+        var python = PythonProbe.Require();
+        var path = Path.Combine(Path.GetTempPath(), $"verso-restart-{Guid.NewGuid():N}.txt");
+        try
+        {
+            await using var scaffold = new Verso.Scaffold();
+            scaffold.DefaultKernelId = "python";
+            scaffold.RegisterKernel(new PythonKernel(new PythonKernelOptions
+            {
+                PythonExecutable = python,
+                AutoInstall = AutoInstallPolicy.Off,
+            }));
+            var cell = scaffold.AddCell(source: $"a = 1\nopen(r'{path}', 'w').write('ran')");
+            var patience = TimeSpan.FromSeconds(60);
+
+            scaffold.Debugger.Enabled = true;
+            scaffold.Debugger.SetBreakpoints(cell.Id, new[] { 2 });
+
+            var running = Task.Run(() => scaffold.ExecuteCellAsync(cell.Id));
+            var deadline = DateTime.UtcNow + patience;
+            while (scaffold.Debugger.CurrentStop is null)
+            {
+                if (DateTime.UtcNow > deadline || running.IsCompleted)
+                    Assert.Fail("The cell never stopped.");
+                await Task.Delay(20);
+            }
+
+            await scaffold.RestartKernelAsync().WaitAsync(patience);
+            var result = await running.WaitAsync(patience);
+
+            Assert.IsFalse(File.Exists(path), "The line below the stop ran.");
+            Assert.AreNotEqual(Verso.Execution.ExecutionResult.ExecutionStatus.Success, result.Status);
+            Assert.IsNull(scaffold.Debugger.CurrentStop);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [TestMethod]
     public void ReadStop_WithNoFrames_IsNoStop()
     {
         var message = new JsonObject

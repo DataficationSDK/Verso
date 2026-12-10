@@ -39,14 +39,6 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
     private bool _initialized;
     private bool _parametersInjected;
     private bool _disposed;
-    private Task _disposal = Task.CompletedTask;
-
-    /// <summary>
-    /// How long disposing waits for a run still in progress. A cell that has just been cancelled
-    /// unwinds in moments. The wait is bounded because a cell can ignore cancellation, and
-    /// restarting the kernel is how the user gets out of one that does.
-    /// </summary>
-    private static readonly TimeSpan RunUnwindBound = TimeSpan.FromSeconds(2);
 
     /// <summary>
     /// Tracks variables declared in the Roslyn script state via preamble injection, mapped to the
@@ -144,9 +136,9 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
         if (string.IsNullOrWhiteSpace(code))
             return Array.Empty<CellOutput>();
 
-        // Released below through this local rather than the field. Disposing the kernel can stop
-        // waiting for a run that ignores cancellation, and a restart then puts a new lock in the
-        // field that this run never took.
+        // Released below through this local rather than the field. The kernel can be restarted
+        // under a run that ignores cancellation, and the restart puts a new lock in the field
+        // that this run never took.
         var executionLock = _executionLock;
         await executionLock.WaitAsync(context.CancellationToken).ConfigureAwait(false);
         var originalOut = Console.Out;
@@ -681,28 +673,12 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
         return await _workspaceManager!.GetSemanticTokensAsync(code).ConfigureAwait(false);
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
-        // A second call made while the first is still waiting on a run finishes with it, so a
-        // restart overlapping another does not initialize the kernel only to have the first
-        // disposal tear it down again.
-        if (_disposed)
-            return _disposal.IsCompleted ? ValueTask.CompletedTask : new ValueTask(_disposal);
-
+        if (_disposed) return;
         _disposed = true;
         _initialized = false;
         _parametersInjected = false;
-        _disposal = DisposeCoreAsync();
-        return new ValueTask(_disposal);
-    }
-
-    private async Task DisposeCoreAsync()
-    {
-        // A run in progress, typically one just cancelled and on its way out, finishes with the
-        // state it started with rather than having it taken away under its last lines.
-        var executionLock = _executionLock;
-        var idle = await executionLock.WaitAsync(RunUnwindBound).ConfigureAwait(false);
-
         _injectedStoreVariables.Clear();
 
         if (_stateManager is not null)
@@ -716,8 +692,10 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
         _debug?.Release();
         _debug = null;
 
-        // A run that outlasted the wait still holds the lock and lets go of it on its way out.
-        if (idle)
+        // A run still in progress holds the lock and lets go of it on its way out, which it could
+        // not do with the lock disposed under it.
+        var executionLock = _executionLock;
+        if (executionLock.Wait(0))
             executionLock.Dispose();
     }
 

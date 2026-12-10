@@ -192,34 +192,7 @@ public sealed class CSharpKernelDebugTests
     }
 
     [TestMethod]
-    public async Task DisposingTheKernel_LetsARunInProgressFinishFirst()
-    {
-        using var stopped = new ManualResetEventSlim();
-        using var answered = new ManualResetEventSlim();
-        var context = new StubExecutionContext();
-        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 2);
-        session.OnStop = _ =>
-        {
-            stopped.Set();
-            answered.Wait();
-        };
-
-        var run = Task.Run(() => _kernel.DebugAsync("var a = 1;\nvar b = a + 1;\nb", context, session));
-        Assert.IsTrue(stopped.Wait(Patience));
-
-        var disposing = _kernel.DisposeAsync().AsTask();
-        Assert.IsFalse(disposing.IsCompleted, "The kernel went while its run was still using it.");
-
-        answered.Set();
-        var outputs = await run.WaitAsync(Patience);
-        await disposing.WaitAsync(Patience);
-
-        AssertNoError(outputs);
-        Assert.AreEqual("2", outputs[^1].Content);
-    }
-
-    [TestMethod]
-    public async Task DisposingTheKernel_DoesNotWaitForeverOnARunThatKeepsGoing()
+    public async Task ARunThatOutlivesItsKernel_LetsGoOfItsOwnLock_NotTheRestartedKernels()
     {
         using var stopped = new ManualResetEventSlim();
         using var answered = new ManualResetEventSlim();

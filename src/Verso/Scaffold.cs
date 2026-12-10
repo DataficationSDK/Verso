@@ -465,13 +465,18 @@ public sealed class Scaffold : IAsyncDisposable
     /// </summary>
     public async Task RestartKernelAsync(string? kernelId = null)
     {
-        // A cell stopped at a breakpoint is holding its kernel. It is ended rather than let carry
-        // on, so the lines below the stop do not run in the moments before the kernel goes, whether
-        // the kernel is restarted here or the whole process is replaced by a supervisor.
-        Debugger.EndStop();
+        // A cell still running is ended before its kernel is taken from it, and that includes one
+        // stopped at a breakpoint. Let go with Continue it would run the lines below the stop in
+        // the moments before the kernel went, and left alone it would stay stopped with nothing
+        // behind it. Cancelling the run ends the stop and every stop the cell might reach after.
+        var wasStopped = Debugger.CurrentStop is not null;
 
         if (HostRestartHandler is { } handler)
         {
+            // The supervisor replaces the whole process, so every run in it goes, whichever
+            // kernel it is on.
+            CancelCellRuns(kernel: null);
+
             // Told before the supervisor takes the process down. The surface holding the views
             // outlives a respawn, so a view left believing it is live would go on offering
             // controls that nothing is there to answer.
@@ -488,10 +493,20 @@ public sealed class Scaffold : IAsyncDisposable
         var kernel = ResolveKernel(id)
             ?? throw new InvalidOperationException(string.Format(Strings.Error_NoKernelForLanguage, id));
 
+        // Runs on other kernels are left alone, a cell stopped on one of them included.
+        var ending = CancelCellRuns(kernel);
+
         OnKernelRestarting?.Invoke(id);
         await CloseChannelsForKernelAsync(id, RestartClosedReason).ConfigureAwait(false);
         try
         {
+            // A stopped cell unwinds in moments once it is cancelled, and is given them so that
+            // it finishes with the kernel it started with. The wait is short and only made when
+            // a cell was stopped, because a cell can ignore cancellation, and restarting the
+            // kernel is how the user gets out of one that does.
+            if (wasStopped)
+                await Task.WhenAny(ending, Task.Delay(StoppedRunEndBound)).ConfigureAwait(false);
+
             await kernel.DisposeAsync().ConfigureAwait(false);
             _initializationTasks.TryRemove(id, out _);
             _variables.Clear();
@@ -508,6 +523,94 @@ public sealed class Scaffold : IAsyncDisposable
 
     /// <summary>What a view is told when the kernel behind it went away and it stayed.</summary>
     private const string RestartClosedReason = "the kernel was restarted";
+
+    /// <summary>How long a restart waits for a cell that was stopped at a breakpoint to end.</summary>
+    private static readonly TimeSpan StoppedRunEndBound = TimeSpan.FromSeconds(2);
+
+    // The runs of the notebook's cells that are in flight.
+    private readonly List<CellRun> _cellRuns = new();
+
+    // The run the current flow of execution is inside, if any. A cell can restart its own kernel,
+    // with a magic command for one, and that restart must not end the run that asked for it.
+    private static readonly AsyncLocal<CellRun?> CurrentCellRun = new();
+
+    private CellRun BeginCellRun(CellModel cell, CancellationToken ct)
+    {
+        var run = new CellRun(this, cell.Language ?? _notebook.DefaultKernelId, CurrentCellRun.Value, ct);
+        lock (_cellRuns) _cellRuns.Add(run);
+        CurrentCellRun.Value = run;
+        return run;
+    }
+
+    /// <summary>
+    /// Cancels the runs in flight on a kernel, or on every kernel when none is named, apart from
+    /// the run asking and the runs it was started from.
+    /// </summary>
+    /// <returns>A task that completes when the runs it cancelled have ended.</returns>
+    private Task CancelCellRuns(ILanguageKernel? kernel)
+    {
+        var asking = new HashSet<CellRun>();
+        for (var run = CurrentCellRun.Value; run is not null; run = run.StartedFrom)
+            asking.Add(run);
+
+        List<CellRun> ending;
+        lock (_cellRuns)
+        {
+            ending = _cellRuns
+                .Where(run => !asking.Contains(run))
+                .Where(run => kernel is null
+                    || (run.KernelId is { } id && ReferenceEquals(ResolveKernel(id), kernel)))
+                .ToList();
+        }
+
+        foreach (var run in ending)
+            run.Cancel();
+
+        return Task.WhenAll(ending.Select(run => run.Ended));
+    }
+
+    /// <summary>
+    /// One run of a cell, from the moment the notebook starts it until its result is in.
+    /// </summary>
+    private sealed class CellRun : IDisposable
+    {
+        private readonly Scaffold _owner;
+        private readonly CancellationTokenSource _source;
+        private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public CellRun(Scaffold owner, string? kernelId, CellRun? startedFrom, CancellationToken ct)
+        {
+            _owner = owner;
+            KernelId = kernelId;
+            StartedFrom = startedFrom;
+            _source = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            Token = _source.Token;
+        }
+
+        public string? KernelId { get; }
+
+        /// <summary>The run this one was started from inside, when a cell runs another.</summary>
+        public CellRun? StartedFrom { get; }
+
+        /// <summary>Cancelled when the caller cancels the run, and when its kernel is restarted.</summary>
+        public CancellationToken Token { get; }
+
+        public Task Ended => _ended.Task;
+
+        public void Cancel()
+        {
+            try { _source.Cancel(); }
+            catch (ObjectDisposedException) { /* the run ended first */ }
+            catch (AggregateException) { /* something listening for the cancel failed; the run is cancelled all the same */ }
+        }
+
+        public void Dispose()
+        {
+            lock (_owner._cellRuns) _owner._cellRuns.Remove(this);
+            _ended.TrySetResult();
+            _source.Dispose();
+        }
+    }
 
     /// <summary>
     /// How long a live output is given to report its current state before a save writes what it
@@ -734,6 +837,11 @@ public sealed class Scaffold : IAsyncDisposable
             cell = _notebook.Cells.FirstOrDefault(c => c.Id == cellId)
                 ?? throw new InvalidOperationException($"Cell {cellId} not found.");
         }
+
+        // Known to the notebook for as long as it runs, so that restarting the cell's kernel can
+        // end it first. From here on the run's token is one a restart can cancel as well.
+        using var run = BeginCellRun(cell, ct);
+        ct = run.Token;
 
         IncrementExecutionCount(cellId);
 
