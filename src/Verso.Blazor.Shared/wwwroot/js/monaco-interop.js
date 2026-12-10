@@ -776,19 +776,27 @@ window.versoMonaco = (function () {
     }
 
     // Anchored to the first character of the line's code rather than to the line, so a line
-    // break typed in front of that code carries the breakpoint down with it.
-    function breakpointDecoration(model, line) {
+    // break typed in front of that code carries the breakpoint down with it. While debugging is
+    // off the mark is kept with nothing drawn for it, so it still moves with every edit and is
+    // on its own code again when debugging comes back on.
+    function breakpointDecoration(model, line, visible) {
         const column = model.getLineFirstNonWhitespaceColumn(line);
+        const options = {
+            description: 'verso-breakpoint',
+            stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
+        };
+        if (visible) options.glyphMarginClassName = 'verso-debug-breakpoint';
         return {
             range: column > 0
                 ? new monaco.Range(line, column, line, column + 1)
                 : new monaco.Range(line, 1, line, 1),
-            options: {
-                description: 'verso-breakpoint',
-                glyphMarginClassName: 'verso-debug-breakpoint',
-                stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
-            }
+            options: options
         };
+    }
+
+    function setBreakpointMarks(state, model, lines) {
+        const visible = !!state.wanted.enabled;
+        state.breakpoints.set(lines.map(function (line) { return breakpointDecoration(model, line, visible); }));
     }
 
     function wholeLineDecoration(line, lineClass, glyphClass) {
@@ -854,7 +862,8 @@ window.versoMonaco = (function () {
         const wanted = state.wanted;
         const lineCount = model.getLineCount();
 
-        if (state.shown !== wanted.enabled) {
+        const toggled = state.shown !== wanted.enabled;
+        if (toggled) {
             state.shown = wanted.enabled;
             editor.updateOptions({ glyphMargin: wanted.enabled });
             if (state.enabledKey) state.enabledKey.set(wanted.enabled);
@@ -862,11 +871,12 @@ window.versoMonaco = (function () {
         }
 
         // Left alone when they already stand where they are wanted, so marks that have moved
-        // with an edit are not reset to the lines they were first put on.
-        const lines = wanted.enabled ? cleanLines(wanted.breakpoints, lineCount) : [];
-        if (!sameLines(lines, breakpointLines(state, lineCount))
+        // with an edit are not reset to the lines they were first put on. Kept while debugging
+        // is off as well, and redrawn in place when it is turned on or off to show or hide them.
+        const lines = cleanLines(wanted.breakpoints, lineCount);
+        if (toggled || !sameLines(lines, breakpointLines(state, lineCount))
             || state.breakpoints.length !== lines.length) {
-            state.breakpoints.set(lines.map(function (line) { return breakpointDecoration(model, line); }));
+            setBreakpointMarks(state, model, lines);
         }
 
         const stopped = wanted.enabled ? cleanLines([wanted.stoppedLine], lineCount)[0] || 0 : 0;
@@ -931,17 +941,19 @@ window.versoMonaco = (function () {
         lines.sort(function (a, b) { return a - b; });
 
         // Drawn at once rather than when .NET answers, so the click feels like a click.
-        state.breakpoints.set(lines.map(function (l) { return breakpointDecoration(model, l); }));
+        setBreakpointMarks(state, model, lines);
         reportBreakpoints(state, lines);
     }
 
     // An edit above a breakpoint moves its mark with the code. .NET is still holding the old
-    // line numbers, and the kernel is given those, so it has to be told.
+    // line numbers, and the kernel is given those, so it has to be told. That holds while
+    // debugging is off too, or turning it back on would hand the kernel lines that now hold
+    // other code.
     function reportMovedBreakpoints(elementId, replacedWholeText) {
         const editor = editors[elementId];
         const state = debugStates[elementId];
         const model = editor && editor.getModel();
-        if (!model || !state || !state.breakpoints || !state.wanted.enabled) return;
+        if (!model || !state || !state.breakpoints) return;
 
         const lineCount = model.getLineCount();
 
@@ -955,7 +967,7 @@ window.versoMonaco = (function () {
 
         // Two marks land on one line when the line between them is deleted.
         if (state.breakpoints.length !== lines.length) {
-            state.breakpoints.set(lines.map(function (line) { return breakpointDecoration(model, line); }));
+            setBreakpointMarks(state, model, lines);
         }
 
         if (!sameLines(lines, cleanLines(state.wanted.breakpoints, Infinity))) {

@@ -222,6 +222,55 @@ public sealed class CellDebuggingTests : MotusTestBase
         await WaitForTextAsync(".verso-debug-breakpoint-row", "Cell 2, line 2");
     }
 
+    [TestMethod]
+    public async Task Breakpoints_FollowTheirCode_ThroughEditsMadeWhileDebuggingIsOff()
+    {
+        await OpenAsync();
+        await TurnDebuggingOnAsync();
+
+        // The second cell calls a function this one defines, so it is run before anything else.
+        await RunCellAsync(0);
+        await WaitForCellStatusAsync(0, "success");
+
+        await ClickMarginAsync(cellIndex: 1, line: 4);
+        await WaitForTextAsync(".verso-debug-breakpoint-row", "Cell 2, line 4");
+
+        await Page.Locator(".verso-debug-panel button", new LocatorOptions { HasText = "Turn off debugging" }).ClickAsync();
+        await WaitForAsync("(" + EditorFor(1) + ").getLayoutInfo().glyphMarginWidth === 0", "the breakpoint margin to go");
+
+        // Out of sight, but still held by the editor so that it moves with the text.
+        await WaitForAsync(MarkedLines(1) + " === ''", "the breakpoint to stop being drawn");
+        Assert.AreEqual("4", await Page.EvaluateAsync<string>(HeldLines(1)));
+
+        // Five lines put in above it by an edit, as typing does, rather than by replacing the whole text.
+        await Page.EvaluateAsync<JsonElement>(
+            "(() => { const ed = " + EditorFor(1) + ";"
+            + " ed.executeEdits('test', [{ range: new monaco.Range(1, 1, 1, 1), text: '// one\\n// two\\n// three\\n// four\\n// five\\n' }]);"
+            + " return { done: true }; })()");
+        await WaitForAsync(HeldLines(1) + " === '9'", "the hidden breakpoint to move down with its code");
+        Assert.AreEqual("", await Page.EvaluateAsync<string>(MarkedLines(1)), "Nothing should be drawn while debugging is off.");
+
+        // Back on, the mark and what the notebook holds are on the statement it was set on.
+        await Page.Locator(".verso-debug-panel button", new LocatorOptions { HasText = "Turn on debugging" }).ClickAsync();
+        await WaitForTextAsync(".verso-debug-status", "Waiting for a breakpoint");
+        await WaitForAsync(MarkedLines(1) + " === '9'", "the breakpoint to be drawn on its own code");
+        await WaitForTextAsync(".verso-debug-breakpoint-row", "Cell 2, line 9");
+        Assert.AreEqual(1, await CountAsync(".verso-debug-breakpoint-row"));
+        Assert.AreEqual(
+            "total += Square(i + seed);",
+            await Page.EvaluateAsync<string>("(" + EditorFor(1) + ").getModel().getLineContent(9).trim()"));
+
+        // And the kernel is given that line: the run stops there.
+        await RunCellAsync(1);
+        await WaitForTextAsync(".verso-debug-status", "Stopped at a breakpoint", RunTimeoutMs);
+        await WaitForTextAsync(".verso-debug-status", "Cell 2, line 9");
+
+        await Page.Locator(".verso-debug-breakpoint-remove").ClickAsync();
+        await WaitForAsync("document.querySelectorAll('.verso-debug-breakpoint-row').length === 0", "the breakpoint to be removed");
+        await ControlAsync("Continue");
+        await WaitForCellStatusAsync(1, "success");
+    }
+
     // ── Helpers ────────────────────────────────────────────────────────
 
     private ILocator DebugToggle => Page.Locator("button.verso-toolbar-toggle[aria-label='Debug']");
@@ -254,6 +303,12 @@ public sealed class CellDebuggingTests : MotusTestBase
     private static string MarkedLines(int cellIndex) =>
         "(" + EditorFor(cellIndex) + ").getModel().getAllDecorations()"
         + ".filter(d => d.options.glyphMarginClassName === 'verso-debug-breakpoint')"
+        + ".map(d => d.range.startLineNumber).sort((a, b) => a - b).join(',')";
+
+    // The lines of the n-th cell the editor holds a breakpoint on, drawn or not.
+    private static string HeldLines(int cellIndex) =>
+        "(" + EditorFor(cellIndex) + ").getModel().getAllDecorations()"
+        + ".filter(d => d.options.description === 'verso-breakpoint')"
         + ".map(d => d.range.startLineNumber).sort((a, b) => a - b).join(',')";
 
     // Sets a cell's text the way the notebook does when the change comes from outside the editor.

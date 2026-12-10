@@ -69,6 +69,51 @@ public sealed class CellDebugTests : BunitTestContext
     }
 
     [TestMethod]
+    public void DebuggingOff_PassesTheCellsBreakpoints_WithoutTheGutterOrAStop()
+    {
+        // The editor keeps them out of sight and moves them with any edit, so they are on their
+        // own code again when debugging comes back on.
+        var cell = CodeCell();
+        _service.DebugState = new DebugSnapshot(
+            false,
+            new Dictionary<Guid, IReadOnlyList<int>> { [cell.Id] = new[] { 2 }, [Guid.NewGuid()] = new[] { 1 } },
+            null);
+
+        var editor = Editor(RenderCell(cell));
+
+        Assert.IsFalse(editor.DebugGutter);
+        CollectionAssert.AreEqual(new[] { 2 }, editor.Breakpoints.ToArray());
+        Assert.IsNull(editor.StoppedLine);
+        Assert.AreEqual(0, editor.CallerLines.Count);
+    }
+
+    [TestMethod]
+    public void DebuggingOff_LanguageWithoutSupport_PassesNoBreakpoints()
+    {
+        var cell = CodeCell("fsharp");
+        _service.DebugState = new DebugSnapshot(
+            false, new Dictionary<Guid, IReadOnlyList<int>> { [cell.Id] = new[] { 2 } }, null);
+
+        Assert.AreEqual(0, Editor(RenderCell(cell)).Breakpoints.Count);
+    }
+
+    [TestMethod]
+    public async Task DebuggingOff_BreakpointsMovedInTheEditor_AreStillSent()
+    {
+        // An edit above a breakpoint while debugging is off moves it, and the notebook has to
+        // hear of that, or turning debugging on would stop at the line it used to be on.
+        var cell = CodeCell();
+        _service.DebugState = new DebugSnapshot(
+            false, new Dictionary<Guid, IReadOnlyList<int>> { [cell.Id] = new[] { 1 } }, null);
+        var cut = RenderCell(cell);
+
+        await cut.InvokeAsync(() => Editor(cut).OnBreakpointsEdited(new[] { 3 }));
+
+        Assert.AreEqual(cell.Id, _service.SetBreakpointsCalls.Single().CellId);
+        CollectionAssert.AreEqual(new[] { 3 }, _service.SetBreakpointsCalls.Single().Lines.ToArray());
+    }
+
+    [TestMethod]
     public void DebuggingOn_LanguageWithoutSupport_NoGutter()
     {
         // A margin that takes clicks the kernel will never stop at would be worse than none.

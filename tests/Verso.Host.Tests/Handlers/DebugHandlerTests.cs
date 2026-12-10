@@ -462,6 +462,31 @@ public class DebugHandlerTests
     }
 
     [TestMethod]
+    public async Task BreakpointsMovedWhileDebuggingIsOff_AreKept_AndReachTheClient()
+    {
+        // The editor reports a breakpoint that an edit has carried to another line even while
+        // debugging is off, so that turning it back on stops at the code it was set on.
+        var (session, notebookId, notifications) = await CreateOpenSessionAsync();
+        await using (session)
+        {
+            var ns = session.GetSession(notebookId);
+            var cell = Guid.NewGuid();
+            await DispatchAsync(session, MethodNames.DebugSetBreakpoints,
+                new { notebookId, cellId = cell.ToString(), lines = new[] { 10 } });
+
+            await DispatchAsync(session, MethodNames.DebugSetBreakpoints,
+                new { notebookId, cellId = cell.ToString(), lines = new[] { 15 } });
+
+            Assert.IsFalse(ns.Scaffold.Debugger.Enabled);
+            CollectionAssert.AreEqual(new[] { 15 }, ns.Scaffold.Debugger.GetBreakpoints(cell).ToArray());
+            var last = DebugStates(notifications).Last();
+            Assert.IsFalse(last.GetProperty("enabled").GetBoolean());
+            CollectionAssert.AreEqual(new[] { 15 },
+                last.GetProperty("breakpoints")[0].GetProperty("lines").EnumerateArray().Select(l => l.GetInt32()).ToArray());
+        }
+    }
+
+    [TestMethod]
     public async Task ARequestThatChangesNothing_SendsNothing()
     {
         var (session, notebookId, notifications) = await CreateOpenSessionAsync();

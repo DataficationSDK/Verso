@@ -29,7 +29,8 @@
 
     /// <summary>
     /// Whether the editor shows a margin beside its line numbers where a click sets or clears a
-    /// breakpoint. While it is off, none of the three parameters below is drawn.
+    /// breakpoint. While it is off, none of the three parameters below is drawn, but the
+    /// breakpoints are still kept, out of sight, so that edits move them with their code.
     /// </summary>
     [Parameter] public bool DebugGutter { get; set; }
 
@@ -123,9 +124,7 @@
     };
 
     private string DebugSignature()
-        => DebugGutter
-            ? $"{string.Join(',', Breakpoints)}|{StoppedLine ?? 0}|{string.Join(',', CallerLines)}"
-            : "";
+        => $"{DebugGutter}|{string.Join(',', Breakpoints)}|{StoppedLine ?? 0}|{string.Join(',', CallerLines)}";
 
     /// <summary>Ask the kernel for fresh diagnostics and replace the editor's markers.</summary>
     public async Task RefreshDiagnosticsAsync()
