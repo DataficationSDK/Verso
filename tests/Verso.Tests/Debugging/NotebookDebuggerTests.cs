@@ -541,6 +541,60 @@ public sealed class NotebookDebuggerTests
     }
 
     [TestMethod]
+    public async Task AFunctionDefinedThroughNotebookOperations_CanStillBeStoppedInByTheUsersRun()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "csharp";
+        scaffold.RegisterKernel(new CSharpKernel());
+        var defining = scaffold.AddCell(source: "int F(int x)\n{\n    var y = x * 2;\n    return y;\n}");
+        var calling = scaffold.AddCell(source: "F(21)");
+
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(defining.Id, new[] { 3 });
+
+        // A dashboard tile's Run button runs the defining cell. The run may not stop, but the C#
+        // kernel prepares a cell for stopping as it runs it, so it has to do that here as well.
+        await scaffold.NotebookOps.ExecuteCellAsync(defining.Id).WaitAsync(Patience);
+        Assert.IsNull(scaffold.Debugger.CurrentStop);
+
+        using var cts = new CancellationTokenSource();
+        var running = Task.Run(() => scaffold.ExecuteCellAsync(calling.Id, cts.Token));
+        await WaitUntil(() => scaffold.Debugger.CurrentStop is not null);
+
+        Assert.AreEqual(defining.Id, scaffold.Debugger.CurrentStop!.Frames[0].CellId);
+        Assert.AreEqual(3, scaffold.Debugger.CurrentStop!.Frames[0].Line);
+
+        scaffold.Debugger.Resume(DebugResumeAction.Continue);
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Success, (await running.WaitAsync(Patience)).Status);
+        Assert.AreEqual("42", calling.Outputs[^1].Content);
+    }
+
+    [TestMethod]
+    public async Task ACellCallingAFunctionWithABreakpoint_ThroughNotebookOperations_IsNotStoppedInIt()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "csharp";
+        scaffold.RegisterKernel(new CSharpKernel());
+        var defining = scaffold.AddCell(source: "int F(int x)\n{\n    var y = x * 2;\n    return y;\n}");
+        var calling = scaffold.AddCell(source: "F(21)");
+
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(defining.Id, new[] { 3 });
+        var everStopped = false;
+        scaffold.Debugger.Changed += () => everStopped |= scaffold.Debugger.CurrentStop is not null;
+
+        // The function carries its checks and has a breakpoint, and the run that calls it is one
+        // nobody could end.
+        Assert.AreEqual(
+            ExecutionResult.ExecutionStatus.Success,
+            (await scaffold.ExecuteCellAsync(defining.Id).WaitAsync(Patience)).Status);
+        await scaffold.NotebookOps.ExecuteCellAsync(calling.Id).WaitAsync(Patience);
+
+        Assert.IsFalse(everStopped);
+        Assert.AreEqual("42", calling.Outputs[^1].Content);
+    }
+
+    [TestMethod]
     public async Task RunAllStartedByTheUser_StopsAtABreakpoint_AndCancellingEndsIt()
     {
         await using var scaffold = new Verso.Scaffold();

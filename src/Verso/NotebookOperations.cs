@@ -14,10 +14,10 @@ internal sealed class NotebookOperations : INotebookOperations
         _scaffold = scaffold ?? throw new ArgumentNullException(nameof(scaffold));
     }
 
-    // Cells run from here are never debugged. A layout or an extension asks for these runs, and
-    // this interface has no way to cancel one, so a cell stopped at a breakpoint could not be ended
-    // by Stop in the Debug panel. The front ends run the cells the user starts through the scaffold
-    // directly, with a token of their own, and those are the runs that stop.
+    // Cells run from here never stop at a breakpoint. A layout or an extension asks for these runs,
+    // and this interface has no way to cancel one, so a cell stopped at a breakpoint could not be
+    // ended by Stop in the Debug panel. The front ends run the cells the user starts through the
+    // scaffold directly, with a token of their own, and those are the runs that stop.
     public async Task ExecuteCellAsync(Guid cellId)
     {
         await _scaffold.ExecuteCellAsync(cellId, debuggable: false).ConfigureAwait(false);

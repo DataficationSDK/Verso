@@ -170,12 +170,21 @@ public sealed class NotebookDebugger
     /// <param name="cellId">The cell being run.</param>
     /// <param name="lineOffset">How many lines of the cell come before the code the kernel is given.</param>
     /// <param name="cancellationToken">The run's own token. Cancelling it ends a stop.</param>
-    internal RunSession BeginRun(Guid cellId, int lineOffset, CancellationToken cancellationToken)
+    /// <param name="mayStop">
+    /// Whether the run may stop. One that may not is given a session with no breakpoints that
+    /// answers any stop by carrying on. The kernel still prepares the cell as it does for a run
+    /// that stops, so a later run can stop in a function this one defined.
+    /// </param>
+    internal RunSession BeginRun(
+        Guid cellId, int lineOffset, CancellationToken cancellationToken, bool mayStop = true)
     {
         RecordRun(cellId, lineOffset);
 
-        var session = new RunSession(this, cancellationToken);
-        lock (_lock) _sessions.Add(session);
+        var session = new RunSession(this, cancellationToken, mayStop);
+
+        // A run that may not stop has no breakpoints to hear about.
+        if (mayStop)
+            lock (_lock) _sessions.Add(session);
         return session;
     }
 
@@ -303,19 +312,24 @@ public sealed class NotebookDebugger
     {
         private readonly NotebookDebugger _owner;
         private readonly CancellationToken _runToken;
+        private readonly bool _mayStop;
 
-        public RunSession(NotebookDebugger owner, CancellationToken runToken)
+        public RunSession(NotebookDebugger owner, CancellationToken runToken, bool mayStop = true)
         {
             _owner = owner;
             _runToken = runToken;
+            _mayStop = mayStop;
         }
 
         public event Action? BreakpointsChanged;
 
-        public IReadOnlyCollection<int> GetBreakpoints(Guid cellId) => _owner.GetKernelBreakpoints(cellId);
+        public IReadOnlyCollection<int> GetBreakpoints(Guid cellId)
+            => _mayStop ? _owner.GetKernelBreakpoints(cellId) : NoLines;
 
         public Task<DebugResumeAction> StopAsync(DebugStop stop, CancellationToken cancellationToken = default)
-            => _owner.StopAsync(stop, _runToken, cancellationToken);
+            => _mayStop
+                ? _owner.StopAsync(stop, _runToken, cancellationToken)
+                : Task.FromResult(DebugResumeAction.Continue);
 
         internal void RaiseBreakpointsChanged() => BreakpointsChanged?.Invoke();
 
