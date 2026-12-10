@@ -372,6 +372,86 @@ public sealed class NotebookDebuggerTests
     }
 
     [TestMethod]
+    public async Task ACellRunThroughNotebookOperations_IsNeverStopped_ThoughTheUserRunningItIs()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "csharp";
+        scaffold.RegisterKernel(new CSharpKernel());
+        var cell = scaffold.AddCell(source: "var a = 1;\nvar b = a + 41;\nb");
+
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(cell.Id, new[] { 2 });
+        var everStopped = false;
+        scaffold.Debugger.Changed += () => everStopped |= scaffold.Debugger.CurrentStop is not null;
+
+        // A dashboard tile's Run button, or an extension, has no token that Stop could cancel.
+        await scaffold.NotebookOps.ExecuteCellAsync(cell.Id).WaitAsync(Patience);
+
+        Assert.IsFalse(everStopped);
+        Assert.AreEqual("42", cell.Outputs[^1].Content);
+
+        // The same cell, run the way a front end runs it for the user, still stops.
+        using var cts = new CancellationTokenSource();
+        var running = Task.Run(() => scaffold.ExecuteCellAsync(cell.Id, cts.Token));
+        await WaitUntil(() => scaffold.Debugger.CurrentStop is not null);
+        Assert.AreEqual(2, scaffold.Debugger.CurrentStop!.Frames[0].Line);
+
+        cts.Cancel();
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Cancelled, (await running.WaitAsync(Patience)).Status);
+        Assert.IsNull(scaffold.Debugger.CurrentStop);
+    }
+
+    [TestMethod]
+    public async Task RunAllAndRunFrom_ThroughNotebookOperations_AreNeverStopped()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "csharp";
+        scaffold.RegisterKernel(new CSharpKernel());
+        var first = scaffold.AddCell(source: "var a = 1;\nvar b = a + 41;");
+        var second = scaffold.AddCell(source: "var c = b;\nc");
+
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(first.Id, new[] { 2 });
+        scaffold.Debugger.SetBreakpoints(second.Id, new[] { 2 });
+        var everStopped = false;
+        scaffold.Debugger.Changed += () => everStopped |= scaffold.Debugger.CurrentStop is not null;
+
+        await scaffold.NotebookOps.ExecuteAllAsync().WaitAsync(Patience);
+        Assert.AreEqual("42", second.Outputs[^1].Content);
+
+        second.Outputs.Clear();
+        await scaffold.NotebookOps.ExecuteFromAsync(first.Id).WaitAsync(Patience);
+        Assert.AreEqual("42", second.Outputs[^1].Content);
+
+        Assert.IsFalse(everStopped);
+        Assert.IsNull(scaffold.Debugger.CurrentStop);
+    }
+
+    [TestMethod]
+    public async Task RunAllStartedByTheUser_StopsAtABreakpoint_AndCancellingEndsIt()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "csharp";
+        scaffold.RegisterKernel(new CSharpKernel());
+        var cell = scaffold.AddCell(source: "var a = 1;\nConsole.WriteLine(\"ran on\");");
+
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(cell.Id, new[] { 2 });
+
+        using var cts = new CancellationTokenSource();
+        var running = Task.Run(() => scaffold.ExecuteAllAsync(cts.Token));
+        await WaitUntil(() => scaffold.Debugger.CurrentStop is not null);
+        Assert.AreEqual(cell.Id, scaffold.Debugger.CurrentStop!.Frames[0].CellId);
+
+        cts.Cancel();
+        var results = await running.WaitAsync(Patience);
+
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Cancelled, results.Single().Status);
+        Assert.IsNull(scaffold.Debugger.CurrentStop);
+        Assert.IsFalse(cell.Outputs.Any(o => o.Content.Contains("ran on")));
+    }
+
+    [TestMethod]
     public async Task DisposingTheNotebook_LetsAStoppedCellGo()
     {
         var scaffold = new Verso.Scaffold();

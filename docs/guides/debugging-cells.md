@@ -56,6 +56,7 @@ Code that lives outside the notebook, such as a library or a NuGet or pip packag
 - **Output.** Whatever the cell has printed so far is in its output each time it stops.
 - **One at a time.** One cell is stopped at a time, and a stopped cell counts as a running one. Other cells cannot be run until it finishes or is stopped, and in VS Code anything else that waits its turn behind a running cell, saving the notebook included, waits behind a stopped one too.
 - **A C# cell that cannot be stopped.** A few C# constructs cannot be prepared for stopping. Such a cell says so in its output and runs normally.
+- **Runs a layout or an extension starts.** Only a cell run from the notebook's own Run buttons and Run All stops. A cell run from a dashboard tile's Run button, or by an extension, runs to its end without stopping, even with breakpoints set and debugging on.
 - **Restarting the kernel** ends a stopped cell first, then restarts. Breakpoints and the debugging mode survive the restart.
 
 ## Other languages
