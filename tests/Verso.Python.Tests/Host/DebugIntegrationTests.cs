@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Verso.Abstractions;
+using Verso.Execution;
 using Verso.Python.Host;
 using Verso.Python.Interpreter;
 using Verso.Python.Kernel;
@@ -157,6 +158,54 @@ public sealed class DebugIntegrationTests
         // A wait left behind would go on holding the notebook's one stop, and the next cell to
         // reach a breakpoint would never get to report it.
         await debug.WaitEnded.Task.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    [TestMethod]
+    public async Task ABreakpointBelowAMagicCommand_InACellRunBeforeDebuggingWasOn_StopsAtItsLine()
+    {
+        var python = PythonProbe.Require();
+        await using var host = new Verso.Extensions.ExtensionHost();
+        await host.LoadBuiltInExtensionsAsync();
+        await using var scaffold = new Verso.Scaffold(new NotebookModel(), host);
+        scaffold.InitializeSubsystems();
+        scaffold.DefaultKernelId = "python";
+        scaffold.RegisterKernel(new PythonKernel(new PythonKernelOptions
+        {
+            PythonExecutable = python,
+            AutoInstall = AutoInstallPolicy.Off,
+        }));
+
+        // The magic command takes the first line, so the kernel is given the function from "def".
+        var defining = scaffold.AddCell(source: "#!time\n" + Square);
+        var calling = scaffold.AddCell(source: "square(3)");
+        var patience = TimeSpan.FromSeconds(60);
+
+        var defined = await scaffold.ExecuteCellAsync(defining.Id).WaitAsync(patience);
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Success, defined.Status);
+
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(defining.Id, new[] { 3 });
+
+        var running = Task.Run(() => scaffold.ExecuteCellAsync(calling.Id));
+        var deadline = DateTime.UtcNow + patience;
+        while (scaffold.Debugger.CurrentStop is null)
+        {
+            if (DateTime.UtcNow > deadline || running.IsCompleted)
+                Assert.Fail("The cell never stopped.");
+            await Task.Delay(20);
+        }
+
+        // Stopped before "result = n * n" runs, not on the line after it.
+        var frame = scaffold.Debugger.CurrentStop!.Frames[0];
+        Assert.AreEqual(defining.Id, frame.CellId);
+        Assert.AreEqual(3, frame.Line);
+        CollectionAssert.AreEqual(new[] { "n" }, frame.Variables.Select(v => v.Name).ToArray());
+
+        scaffold.Debugger.Resume(DebugResumeAction.Continue);
+        var result = await running.WaitAsync(patience);
+
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Success, result.Status);
+        Assert.AreEqual("9", calling.Outputs[^1].Content);
     }
 
     /// <summary>A conversation that is never answered: a stop waits until it is told to give up.</summary>

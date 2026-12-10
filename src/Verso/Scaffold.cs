@@ -755,7 +755,7 @@ public sealed class Scaffold : IAsyncDisposable
         // kernel work may run synchronously enough to starve the dispatcher.
         await Task.Yield();
 
-        var pipeline = BuildPipeline(debuggable);
+        var pipeline = BuildPipeline(debuggable, notebookCell: true);
         var result = await pipeline.ExecuteAsync(cell, ct).ConfigureAwait(false);
 
         cell.ExecutionCount = result.ExecutionCount;
@@ -1162,7 +1162,13 @@ public sealed class Scaffold : IAsyncDisposable
     /// stopped: nothing on screen would say what was waiting, and Stop in the Debug panel holds
     /// no token that could end it.
     /// </param>
-    private ExecutionPipeline BuildPipeline(bool debuggable = false)
+    /// <param name="notebookCell">
+    /// Whether this pipeline runs a cell of the notebook, as opposed to code made up for the
+    /// occasion. The debugger is told of such a run even when it may not stop, because a kernel
+    /// can later stop in a function the cell defined, and the cell's breakpoints are found by
+    /// where its code started on its latest run.
+    /// </param>
+    private ExecutionPipeline BuildPipeline(bool debuggable = false, bool notebookCell = false)
     {
         return new ExecutionPipeline(
             _variables,
@@ -1180,6 +1186,7 @@ public sealed class Scaffold : IAsyncDisposable
             InputRequester,
             _backgroundFaults,
             _outputChannels,
-            debuggable ? Debugger : null);
+            debuggable || notebookCell ? Debugger : null,
+            stopsAtBreakpoints: debuggable);
     }
 }

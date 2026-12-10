@@ -22,7 +22,7 @@ public sealed class NotebookDebugger
     private readonly Dictionary<Guid, SortedSet<int>> _breakpoints = new();
 
     // How many lines of each cell came before the code its kernel was given, as of that cell's
-    // most recent debug run.
+    // most recent run, debugged or not.
     private readonly Dictionary<Guid, int> _lineOffsets = new();
 
     private readonly List<RunSession> _sessions = new();
@@ -172,13 +172,36 @@ public sealed class NotebookDebugger
     /// <param name="cancellationToken">The run's own token. Cancelling it ends a stop.</param>
     internal RunSession BeginRun(Guid cellId, int lineOffset, CancellationToken cancellationToken)
     {
+        RecordRun(cellId, lineOffset);
+
         var session = new RunSession(this, cancellationToken);
+        lock (_lock) _sessions.Add(session);
+        return session;
+    }
+
+    /// <summary>
+    /// Notes how far down a cell the code its kernel was given starts, for every run of the cell
+    /// and not only a debugged one. A kernel can stop in any cell it has run, in a function one
+    /// cell defined and another called, so its breakpoints and stops are translated by the offset
+    /// of that cell's latest run, whether or not debugging was on at the time.
+    /// </summary>
+    /// <param name="cellId">The cell being run.</param>
+    /// <param name="lineOffset">How many lines of the cell come before the code the kernel is given.</param>
+    internal void RecordRun(Guid cellId, int lineOffset)
+    {
+        lineOffset = Math.Max(0, lineOffset);
+        bool moved;
         lock (_lock)
         {
-            _lineOffsets[cellId] = Math.Max(0, lineOffset);
-            _sessions.Add(session);
+            moved = _lineOffsets.GetValueOrDefault(cellId) != lineOffset
+                && _enabled && _breakpoints.ContainsKey(cellId);
+            _lineOffsets[cellId] = lineOffset;
         }
-        return session;
+
+        // The cell's breakpoints now sit at other lines of the kernel's code, and a run already
+        // under way may be holding the old ones.
+        if (moved)
+            NotifyBreakpointsChanged();
     }
 
     private void EndRun(RunSession session)
