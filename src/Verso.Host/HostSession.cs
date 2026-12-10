@@ -559,8 +559,8 @@ public sealed class HostSession : IAsyncDisposable
     /// off releases it with Continue, and a cell released that way carries on with its code and
     /// can reach its end before anything looks at the cancel. A stop can only be ended once, so
     /// by the time debugging is turned off there is nothing left for it to release. Each is tried
-    /// on its own: turning debugging off tells the client so, and with the client gone that write
-    /// can fail, which must not keep the run alive or keep the other notebooks waiting.
+    /// on its own: turning debugging off tells the client so, and should that fail with the
+    /// client gone it must not keep the run alive or keep the other notebooks waiting.
     /// </remarks>
     public void AbandonRunningCells()
     {

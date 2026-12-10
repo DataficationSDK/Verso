@@ -563,14 +563,41 @@ public class DebugHandlerTests
     // --- when the client goes ---
 
     [TestMethod]
-    public async Task AbandonRunningCells_CancelsAStoppedCell_EvenWhenTheClientCannotBeTold()
+    public async Task AbandonRunningCells_CancelsAStoppedCell_RatherThanLettingItRunOn()
     {
-        // Once the client has gone, standard output is a broken pipe and every write to it fails,
-        // including the one announcing that debugging has been turned off.
+        // Writing to a client that has gone is normally ignored without an error.
+        var (kernel, result, debugging) = await AbandonAStoppedCellAsync(writesFail: false);
+
+        Assert.IsFalse(kernel.CarriedOn,
+            "the stop ends with the run cancelled, not released to run on to the end of the cell");
+        Assert.AreEqual(Execution.ExecutionResult.ExecutionStatus.Cancelled, result.Status);
+        Assert.IsFalse(debugging, "debugging is off, so nothing queued behind the run can stop either");
+    }
+
+    [TestMethod]
+    public async Task AbandonRunningCells_CancelsAStoppedCell_EvenWhenTellingTheClientFails()
+    {
+        var (kernel, result, debugging) = await AbandonAStoppedCellAsync(writesFail: true);
+
+        Assert.IsFalse(kernel.CarriedOn,
+            "the stop ends with the run cancelled, not released to run on to the end of the cell");
+
+        // Usually Cancelled. The cell clears its own stop on the way out, and when it gets there
+        // before debugging is turned off it is the one whose write to the client fails, which
+        // ends the run as Failed. Either way the run has ended.
+        Assert.AreNotEqual(Execution.ExecutionResult.ExecutionStatus.Success, result.Status);
+        Assert.IsFalse(debugging, "debugging is off, so nothing queued behind the run can stop either");
+    }
+
+    private static async Task<(StoppingKernel Kernel, Execution.ExecutionResult Result, bool Debugging)>
+        AbandonAStoppedCellAsync(bool writesFail)
+    {
+        var notifications = new List<string>();
         var clientGone = false;
-        var session = new HostSession(_ =>
+        var session = new HostSession(text =>
         {
-            if (clientGone) throw new IOException("Broken pipe");
+            if (clientGone && writesFail) throw new IOException("Broken pipe");
+            lock (notifications) notifications.Add(text);
         });
         await using (session)
         {
@@ -590,21 +617,19 @@ public class DebugHandlerTests
             // The token execution/run hands the cell, which is the one the session cancels.
             var token = ns.GetExecutionToken();
             var running = Task.Run(() => ns.Scaffold.ExecuteCellAsync(cell.Id, token));
-            await WaitUntilAsync(() => ns.Scaffold.Debugger.CurrentStop is not null, "the cell to stop");
+
+            // Until the client has been told of the stop the cell is not yet waiting at it, and
+            // a write failing before then would end the run for a reason of its own.
+            await WaitUntilAsync(
+                () => DebugStates(notifications).Any(state =>
+                    state.TryGetProperty("stop", out var stop) && stop.ValueKind == JsonValueKind.Object),
+                "the stop to be announced");
 
             clientGone = true;
             session.AbandonRunningCells();
 
             var result = await running.WaitAsync(Patience);
-            Assert.IsFalse(kernel.CarriedOn,
-                "the stop ends with the run cancelled, not released to run on to the end of the cell");
-
-            // Usually Cancelled. The cell clears its own stop on the way out, and when it gets
-            // there before debugging is turned off it is the one whose write to the client
-            // fails, which ends the run as Failed. Either way the run has ended.
-            Assert.AreNotEqual(Execution.ExecutionResult.ExecutionStatus.Success, result.Status);
-            Assert.IsFalse(ns.Scaffold.Debugger.Enabled,
-                "debugging is off, so nothing queued behind the run can stop either");
+            return (kernel, result, ns.Scaffold.Debugger.Enabled);
         }
     }
 
