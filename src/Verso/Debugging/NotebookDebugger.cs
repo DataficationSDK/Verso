@@ -165,6 +165,28 @@ public sealed class NotebookDebugger
     }
 
     /// <summary>
+    /// Ends a stopped cell rather than letting it carry on. The kernel's wait at the stop is
+    /// cancelled, as it is when the run itself is cancelled, so the cell unwinds from the line it
+    /// stopped on instead of running the rest.
+    /// </summary>
+    /// <returns><c>false</c> when nothing was stopped.</returns>
+    internal bool EndStop()
+    {
+        TaskCompletionSource<DebugResumeAction>? pending;
+        lock (_lock)
+        {
+            pending = _pendingResume;
+            if (pending is null) return false;
+            _pendingResume = null;
+            _currentStop = null;
+        }
+
+        pending.TrySetCanceled();
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>
     /// Starts the debugging conversation for one run of a cell.
     /// </summary>
     /// <param name="cellId">The cell being run.</param>

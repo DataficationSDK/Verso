@@ -465,8 +465,10 @@ public sealed class Scaffold : IAsyncDisposable
     /// </summary>
     public async Task RestartKernelAsync(string? kernelId = null)
     {
-        // A cell stopped at a breakpoint is holding its kernel. Let it go before the kernel does.
-        Debugger.Resume(DebugResumeAction.Continue);
+        // A cell stopped at a breakpoint is holding its kernel. It is ended rather than let carry
+        // on, so the lines below the stop do not run in the moments before the kernel goes, whether
+        // the kernel is restarted here or the whole process is replaced by a supervisor.
+        Debugger.EndStop();
 
         if (HostRestartHandler is { } handler)
         {
