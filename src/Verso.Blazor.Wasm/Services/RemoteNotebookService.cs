@@ -770,15 +770,24 @@ public sealed class RemoteNotebookService : IIsolatedLayoutHost, IAsyncDisposabl
         _debugWhileRestoring = null;
         try
         {
+            // Each request stands on its own, so one the host could not carry out does not cost
+            // the other cells their breakpoints or the notebook its debugging mode. What did not
+            // get through is simply missing from what the host reports below.
             foreach (var (cellId, lines) in wanted.Breakpoints)
             {
                 // A cell the reopened notebook no longer has keeps nothing.
-                if (cellIds.Contains(cellId))
-                    await SetBreakpointsAsync(cellId, lines);
+                if (!cellIds.Contains(cellId))
+                    continue;
+
+                try { await SetBreakpointsAsync(cellId, lines); }
+                catch (Exception) { /* left out of the host's report */ }
             }
 
             if (wanted.Enabled)
-                await SetDebuggingAsync(true);
+            {
+                try { await SetDebuggingAsync(true); }
+                catch (Exception) { /* left out of the host's report */ }
+            }
         }
         finally
         {
@@ -786,6 +795,8 @@ public sealed class RemoteNotebookService : IIsolatedLayoutHost, IAsyncDisposabl
         }
 
         // Whatever the host ended up with is the truth, including when a request above failed.
+        // The host reports every change before answering the request that made it, so hearing
+        // nothing means nothing changed, and a fresh host has debugging off and no breakpoints.
         SetDebugState(_debugWhileRestoring ?? DebugSnapshot.Off);
         _debugWhileRestoring = null;
     }
