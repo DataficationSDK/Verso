@@ -560,6 +560,54 @@ public class DebugHandlerTests
         Assert.IsFalse(HostSession.IsAnsweredWhileRunning("debug/resume "));
     }
 
+    // --- when the client goes ---
+
+    [TestMethod]
+    public async Task AbandonRunningCells_CancelsAStoppedCell_EvenWhenTheClientCannotBeTold()
+    {
+        // Once the client has gone, standard output is a broken pipe and every write to it fails,
+        // including the one announcing that debugging has been turned off.
+        var clientGone = false;
+        var session = new HostSession(_ =>
+        {
+            if (clientGone) throw new IOException("Broken pipe");
+        });
+        await using (session)
+        {
+            var opened = await NotebookHandler.HandleOpenAsync(
+                session, ToParams(new NotebookOpenParams { Content = "" }));
+            var ns = session.GetSession(opened.NotebookId);
+
+            var kernel = new StoppingKernel(cellId => new DebugStop(DebugStopReason.Breakpoint, new[]
+            {
+                new DebugFrame("", cellId, 1, Array.Empty<DebugVariable>()),
+            }));
+            ns.Scaffold.DefaultKernelId = kernel.LanguageId;
+            ns.Scaffold.RegisterKernel(kernel);
+            var cell = ns.Scaffold.AddCell(source: "only");
+            ns.Scaffold.Debugger.Enabled = true;
+
+            // The token execution/run hands the cell, which is the one the session cancels.
+            var token = ns.GetExecutionToken();
+            var running = Task.Run(() => ns.Scaffold.ExecuteCellAsync(cell.Id, token));
+            await WaitUntilAsync(() => ns.Scaffold.Debugger.CurrentStop is not null, "the cell to stop");
+
+            clientGone = true;
+            session.AbandonRunningCells();
+
+            var result = await running.WaitAsync(Patience);
+            Assert.IsFalse(kernel.CarriedOn,
+                "the stop ends with the run cancelled, not released to run on to the end of the cell");
+
+            // Usually Cancelled. The cell clears its own stop on the way out, and when it gets
+            // there before debugging is turned off it is the one whose write to the client
+            // fails, which ends the run as Failed. Either way the run has ended.
+            Assert.AreNotEqual(Execution.ExecutionResult.ExecutionStatus.Success, result.Status);
+            Assert.IsFalse(ns.Scaffold.Debugger.Enabled,
+                "debugging is off, so nothing queued behind the run can stop either");
+        }
+    }
+
     // --- notebook/getLanguages ---
 
     [TestMethod]
@@ -627,6 +675,9 @@ public class DebugHandlerTests
 
         public StoppingKernel(Func<Guid, DebugStop> stop) => _stop = stop;
 
+        /// <summary>Whether the cell went on past its stop, as it does when the stop is released.</summary>
+        public bool CarriedOn { get; private set; }
+
         public string ExtensionId => "com.test.debughandler";
         public string Name => "Stopping";
         public string Version => "1.0.0";
@@ -647,6 +698,7 @@ public class DebugHandlerTests
             string code, IExecutionContext context, IDebugSession session)
         {
             await session.StopAsync(_stop(context.CellId));
+            CarriedOn = true;
             return Array.Empty<CellOutput>();
         }
 
