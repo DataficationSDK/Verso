@@ -462,10 +462,10 @@ public class DebugHandlerTests
     }
 
     [TestMethod]
-    public async Task BreakpointsMovedWhileDebuggingIsOff_AreKept_AndReachTheClient()
+    public async Task SetBreakpoints_WhileDebuggingIsOff_IsKept_AndSentToTheClient()
     {
-        // The editor reports a breakpoint that an edit has carried to another line even while
-        // debugging is off, so that turning it back on stops at the code it was set on.
+        // The editor goes on reporting breakpoints that an edit has carried to another line while
+        // debugging is off, and the host has to keep taking them for that to be of any use.
         var (session, notebookId, notifications) = await CreateOpenSessionAsync();
         await using (session)
         {

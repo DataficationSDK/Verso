@@ -154,20 +154,6 @@ public sealed class MonacoEditorDebugTests : BunitTestContext
     }
 
     [TestMethod]
-    public void Create_WithTheGutterOff_StillCarriesTheBreakpoints()
-    {
-        // An editor that comes into being while debugging is off, such as a collapsed cell's
-        // when it is opened, keeps the breakpoints out of sight from the start.
-        Render(gutter: false, breakpoints: new[] { 1, 3 });
-
-        var create = TestContext!.JSInterop.Invocations.Single(i => i.Identifier == "versoMonaco.create");
-        var debug = AsJson(create.Arguments[1]).GetProperty("debug");
-
-        Assert.IsFalse(debug.GetProperty("enabled").GetBoolean());
-        CollectionAssert.AreEqual(new[] { 1, 3 }, Ints(debug.GetProperty("breakpoints")));
-    }
-
-    [TestMethod]
     public void TurningTheGutterOff_SendsTheStateOnce()
     {
         var cut = Render(gutter: true, breakpoints: new[] { 2 });

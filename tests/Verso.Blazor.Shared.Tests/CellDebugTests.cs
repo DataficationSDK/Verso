@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Verso.Blazor.Shared.Tests;
 
 /// <summary>
@@ -98,19 +100,25 @@ public sealed class CellDebugTests : BunitTestContext
     }
 
     [TestMethod]
-    public async Task DebuggingOff_BreakpointsMovedInTheEditor_AreStillSent()
+    public void DebuggingOff_AnEditorOpenedLater_IsCreatedWithTheCellsBreakpoints()
     {
-        // An edit above a breakpoint while debugging is off moves it, and the notebook has to
-        // hear of that, or turning debugging on would stop at the line it used to be on.
+        // A collapsed cell has no editor. The one it is given when it is opened has to start
+        // with the breakpoints, out of sight, so that edits in it move them.
         var cell = CodeCell();
+        cell.Metadata[CellViewStateMetadata.InputCollapsedKey] = true;
         _service.DebugState = new DebugSnapshot(
-            false, new Dictionary<Guid, IReadOnlyList<int>> { [cell.Id] = new[] { 1 } }, null);
+            false, new Dictionary<Guid, IReadOnlyList<int>> { [cell.Id] = new[] { 2 } }, null);
         var cut = RenderCell(cell);
+        Assert.AreEqual(0, cut.FindComponents<MonacoEditor>().Count);
 
-        await cut.InvokeAsync(() => Editor(cut).OnBreakpointsEdited(new[] { 3 }));
+        cell.Metadata[CellViewStateMetadata.InputCollapsedKey] = false;
+        cut.Render();
 
-        Assert.AreEqual(cell.Id, _service.SetBreakpointsCalls.Single().CellId);
-        CollectionAssert.AreEqual(new[] { 3 }, _service.SetBreakpointsCalls.Single().Lines.ToArray());
+        var create = TestContext!.JSInterop.Invocations.Single(i => i.Identifier == "versoMonaco.create");
+        var debug = JsonDocument.Parse(JsonSerializer.Serialize(create.Arguments[1])).RootElement.GetProperty("debug");
+        Assert.IsFalse(debug.GetProperty("enabled").GetBoolean());
+        CollectionAssert.AreEqual(new[] { 2 },
+            debug.GetProperty("breakpoints").EnumerateArray().Select(e => e.GetInt32()).ToArray());
     }
 
     [TestMethod]
