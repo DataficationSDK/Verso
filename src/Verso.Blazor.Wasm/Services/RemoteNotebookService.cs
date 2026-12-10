@@ -768,26 +768,63 @@ public sealed class RemoteNotebookService : IIsolatedLayoutHost, IAsyncDisposabl
         var cellIds = _cells.Select(c => c.Id).ToHashSet();
         _restoringDebug = true;
         _debugWhileRestoring = null;
+
+        // Whether the request made most recently went unanswered or was refused.
+        var lastFailed = false;
         try
         {
+            // Each request stands on its own, so one the host could not carry out does not cost
+            // the other cells their breakpoints or the notebook its debugging mode.
             foreach (var (cellId, lines) in wanted.Breakpoints)
             {
                 // A cell the reopened notebook no longer has keeps nothing.
-                if (cellIds.Contains(cellId))
+                if (!cellIds.Contains(cellId))
+                    continue;
+
+                try
+                {
                     await SetBreakpointsAsync(cellId, lines);
+                    lastFailed = false;
+                }
+                catch (Exception)
+                {
+                    lastFailed = true;
+                }
             }
 
             if (wanted.Enabled)
-                await SetDebuggingAsync(true);
+            {
+                try
+                {
+                    await SetDebuggingAsync(true);
+                    lastFailed = false;
+                }
+                catch (Exception)
+                {
+                    lastFailed = true;
+                }
+            }
         }
         finally
         {
             _restoringDebug = false;
         }
 
-        // Whatever the host ended up with is the truth, including when a request above failed.
-        SetDebugState(_debugWhileRestoring ?? DebugSnapshot.Off);
+        var heard = _debugWhileRestoring;
         _debugWhileRestoring = null;
+
+        // A host that has gone away answers nothing from then on, so when the last request failed
+        // there is most likely no host left to hold anything. What the user had is kept as it is,
+        // to be given to the host that takes its place, since this is the only place it survives
+        // from one host to the next.
+        if (lastFailed)
+            return;
+
+        // The host answered to the end, so what it ended up with is the truth, including when a
+        // request before the last failed. It reports every change before answering the request
+        // that made it, so hearing nothing means nothing changed, and a fresh host has debugging
+        // off and no breakpoints.
+        SetDebugState(heard ?? DebugSnapshot.Off);
     }
 
     private static DebugSnapshot MapDebugState(DebugStateResponse state)

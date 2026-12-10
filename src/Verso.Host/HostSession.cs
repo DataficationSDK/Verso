@@ -554,19 +554,23 @@ public sealed class HostSession : IAsyncDisposable
     /// finish the run it is in and never exit. Debugging is turned off as well as the run being
     /// cancelled, so that a run still queued behind this one cannot stop in its turn.
     /// </summary>
+    /// <remarks>
+    /// The run is cancelled first. Cancelling ends a stop there and then, while turning debugging
+    /// off releases it with Continue, and a cell released that way carries on with its code and
+    /// can reach its end before anything looks at the cancel. A stop can only be ended once, so
+    /// by the time debugging is turned off there is nothing left for it to release. Each is tried
+    /// on its own: turning debugging off tells the client so, and should that fail with the
+    /// client gone it must not keep the run alive or keep the other notebooks waiting.
+    /// </remarks>
     public void AbandonRunningCells()
     {
         foreach (var ns in _sessions.Values)
         {
-            try
-            {
-                ns.Scaffold.Debugger.Enabled = false;
-                ns.CancelExecution();
-            }
-            catch (Exception)
-            {
-                // One notebook failing to let go must not keep the others waiting.
-            }
+            try { ns.CancelExecution(); }
+            catch (Exception) { /* the run has still been told to stop */ }
+
+            try { ns.Scaffold.Debugger.Enabled = false; }
+            catch (Exception) { /* debugging is off before the client is told */ }
         }
     }
 
