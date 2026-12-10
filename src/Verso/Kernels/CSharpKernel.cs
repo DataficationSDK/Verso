@@ -136,7 +136,11 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
         if (string.IsNullOrWhiteSpace(code))
             return Array.Empty<CellOutput>();
 
-        await _executionLock.WaitAsync(context.CancellationToken).ConfigureAwait(false);
+        // Released below through this local rather than the field. The kernel can be restarted
+        // under a run that ignores cancellation, and the restart puts a new lock in the field
+        // that this run never took.
+        var executionLock = _executionLock;
+        await executionLock.WaitAsync(context.CancellationToken).ConfigureAwait(false);
         var originalOut = Console.Out;
         var originalErr = Console.Error;
         var originalIn = Console.In;
@@ -385,7 +389,7 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
             Console.SetIn(originalIn);
             if (_globals is not null)
                 _globals.Context = null;
-            _executionLock.Release();
+            executionLock.Release();
         }
     }
 
@@ -427,7 +431,17 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
         {
             if (prepared is null)
             {
-                var ran = await _stateManager!.RunAsync(cleanedCode, _globals, ct).ConfigureAwait(false);
+                // The cell has no checks of its own, but a function an earlier debugged cell defined
+                // can still stop it, so it is given a thread of its own as the run below is. There
+                // is no frame for the cell's own code: a function it calls starts a call stack of
+                // its own rather than continuing whichever one the caller happened to be in.
+                var ran = await Task.Run(
+                    () =>
+                    {
+                        CellProbes.SetCurrent(null);
+                        return _stateManager!.RunAsync(cleanedCode, _globals, ct);
+                    },
+                    ct).ConfigureAwait(false);
                 debug.Completed(context.CellId, unit: null);
                 return ran;
             }
@@ -677,7 +691,12 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
         _globals = null;
         _debug?.Release();
         _debug = null;
-        _executionLock.Dispose();
+
+        // A run still in progress holds the lock and lets go of it on its way out, which it could
+        // not do with the lock disposed under it.
+        var executionLock = _executionLock;
+        if (executionLock.Wait(0))
+            executionLock.Dispose();
     }
 
     private async Task<(string CleanedCode, List<NuGetResolveResult> Results)> ProcessNuGetReferencesAsync(
