@@ -33,7 +33,18 @@ internal sealed class ExecutionPipeline
     private readonly BackgroundFaultSink? _backgroundFaults;
     private readonly OutputChannelHost? _outputChannels;
     private readonly NotebookDebugger? _debugger;
+    private readonly bool _stopsAtBreakpoints;
 
+    /// <param name="debugger">
+    /// The notebook's debugger, for a pipeline that runs the notebook's own cells. Every kernel
+    /// run of a cell is made known to it, whether or not the run may stop.
+    /// </param>
+    /// <param name="stopsAtBreakpoints">
+    /// Whether a run may stop at a breakpoint. A pipeline given a debugger and told not to stop
+    /// still runs a cell the way a run that stops does while debugging is on, with a session
+    /// that has no breakpoints, and still records where each cell's code started. A later run
+    /// can then stop in a function the cell defined and find its breakpoints on the right lines.
+    /// </param>
     public ExecutionPipeline(
         IVariableStore variables,
         IThemeContext theme,
@@ -50,7 +61,8 @@ internal sealed class ExecutionPipeline
         Func<Guid, string, bool, CancellationToken, Task<string?>>? requestInput = null,
         BackgroundFaultSink? backgroundFaults = null,
         OutputChannelHost? outputChannels = null,
-        NotebookDebugger? debugger = null)
+        NotebookDebugger? debugger = null,
+        bool stopsAtBreakpoints = true)
     {
         _variables = variables;
         _theme = theme;
@@ -68,6 +80,7 @@ internal sealed class ExecutionPipeline
         _backgroundFaults = backgroundFaults;
         _outputChannels = outputChannels;
         _debugger = debugger;
+        _stopsAtBreakpoints = stopsAtBreakpoints;
     }
 
     /// <summary>
@@ -383,11 +396,19 @@ internal sealed class ExecutionPipeline
         {
             if (_debugger is { Enabled: true } debugger && kernel is IDebuggableKernel debuggable)
             {
-                using var session = debugger.BeginRun(cell.Id, LinesBefore(cell.Source, codeToExecute), ct);
+                // A run that may not stop goes the same way, with a session that never stops it.
+                // A kernel that prepares a cell for stopping as it runs it has to do so here too,
+                // or a function this cell defines could not be stopped in by a later run.
+                using var session = debugger.BeginRun(
+                    cell.Id, LinesBefore(cell.Source, codeToExecute), ct, mayStop: _stopsAtBreakpoints);
                 returnedOutputs = await debuggable.DebugAsync(codeToExecute, context, session).ConfigureAwait(false);
             }
             else
             {
+                // Recorded with debugging off as well. A kernel can later stop in a function this
+                // cell defines, and that stop and the breakpoints sent before it are moved by the
+                // offset of the code this run is giving it.
+                _debugger?.RecordRun(cell.Id, LinesBefore(cell.Source, codeToExecute));
                 returnedOutputs = await kernel.ExecuteAsync(codeToExecute, context).ConfigureAwait(false);
             }
         }

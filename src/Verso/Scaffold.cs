@@ -653,8 +653,8 @@ public sealed class Scaffold : IAsyncDisposable
 
     /// <summary>
     /// Disposes and re-initializes all active kernels and clears the variable store.
-    /// Used by <see cref="ExecuteAllAsync"/> to ensure a clean slate without visible
-    /// kernel-restart feedback in the UI.
+    /// Used by <see cref="ExecuteAllAsync(bool, CancellationToken)"/> to ensure a clean
+    /// slate without visible kernel-restart feedback in the UI.
     /// </summary>
     private async Task ResetAllKernelsAsync()
     {
@@ -721,7 +721,20 @@ public sealed class Scaffold : IAsyncDisposable
     /// </summary>
     public Func<Guid, string, bool, CancellationToken, Task<string?>>? InputRequester { get; set; }
 
-    public async Task<ExecutionResult> ExecuteCellAsync(Guid cellId, CancellationToken ct = default)
+    /// <summary>
+    /// Runs a cell the user started. With debugging on, the cell stops at its breakpoints,
+    /// and cancelling <paramref name="ct"/> is how a stopped cell is ended.
+    /// </summary>
+    public Task<ExecutionResult> ExecuteCellAsync(Guid cellId, CancellationToken ct = default)
+        => ExecuteCellAsync(cellId, debuggable: true, ct);
+
+    /// <param name="cellId">The cell to run.</param>
+    /// <param name="debuggable">
+    /// Whether the run may stop at breakpoints. Only a run the user started should, since it is
+    /// the only kind whose caller holds a token that Stop in the Debug panel can cancel.
+    /// </param>
+    /// <param name="ct">Cancels the run, and with it any stop the run is waiting in.</param>
+    internal async Task<ExecutionResult> ExecuteCellAsync(Guid cellId, bool debuggable, CancellationToken ct = default)
     {
         // Ensure parameter defaults are in the variable store before any cell runs
         EnsureParametersInjected();
@@ -742,7 +755,7 @@ public sealed class Scaffold : IAsyncDisposable
         // kernel work may run synchronously enough to starve the dispatcher.
         await Task.Yield();
 
-        var pipeline = BuildPipeline(debuggable: true);
+        var pipeline = BuildPipeline(debuggable, notebookCell: true);
         var result = await pipeline.ExecuteAsync(cell, ct).ConfigureAwait(false);
 
         cell.ExecutionCount = result.ExecutionCount;
@@ -759,7 +772,16 @@ public sealed class Scaffold : IAsyncDisposable
         return result;
     }
 
-    public async Task<IReadOnlyList<ExecutionResult>> ExecuteAllAsync(CancellationToken ct = default)
+    /// <summary>
+    /// Runs every cell from a clean slate, as a Run All the user started. With debugging on,
+    /// each cell stops at its breakpoints, and cancelling <paramref name="ct"/> ends the run.
+    /// </summary>
+    public Task<IReadOnlyList<ExecutionResult>> ExecuteAllAsync(CancellationToken ct = default)
+        => ExecuteAllAsync(debuggable: true, ct);
+
+    /// <param name="debuggable">Whether the cells may stop at breakpoints, as for <see cref="ExecuteCellAsync(Guid, bool, CancellationToken)"/>.</param>
+    /// <param name="ct">Cancels the run, and with it any stop the run is waiting in.</param>
+    internal async Task<IReadOnlyList<ExecutionResult>> ExecuteAllAsync(bool debuggable, CancellationToken ct = default)
     {
         // Reset all kernels to a clean state so Run All behaves as if
         // the notebook is being executed from scratch. Without this,
@@ -811,7 +833,7 @@ public sealed class Scaffold : IAsyncDisposable
         foreach (var id in cellIds)
         {
             ct.ThrowIfCancellationRequested();
-            results.Add(await ExecuteCellAsync(id, ct).ConfigureAwait(false));
+            results.Add(await ExecuteCellAsync(id, debuggable, ct).ConfigureAwait(false));
         }
         return results;
     }
@@ -1136,9 +1158,17 @@ public sealed class Scaffold : IAsyncDisposable
     /// <param name="debuggable">
     /// Whether this pipeline runs cells the user started, which are the runs that stop at
     /// breakpoints. Code run on the notebook's behalf (a layout refreshing a value, a magic
-    /// command importing a file) is never stopped: nothing on screen would say what was waiting.
+    /// command importing a file, a cell run through <see cref="INotebookOperations"/>) is never
+    /// stopped: nothing on screen would say what was waiting, and Stop in the Debug panel holds
+    /// no token that could end it.
     /// </param>
-    private ExecutionPipeline BuildPipeline(bool debuggable = false)
+    /// <param name="notebookCell">
+    /// Whether this pipeline runs a cell of the notebook, as opposed to code made up for the
+    /// occasion. The debugger is told of such a run even when it may not stop, because a kernel
+    /// can later stop in a function the cell defined, and the cell's breakpoints are found by
+    /// where its code started on its latest run.
+    /// </param>
+    private ExecutionPipeline BuildPipeline(bool debuggable = false, bool notebookCell = false)
     {
         return new ExecutionPipeline(
             _variables,
@@ -1156,6 +1186,7 @@ public sealed class Scaffold : IAsyncDisposable
             InputRequester,
             _backgroundFaults,
             _outputChannels,
-            debuggable ? Debugger : null);
+            debuggable || notebookCell ? Debugger : null,
+            stopsAtBreakpoints: debuggable);
     }
 }

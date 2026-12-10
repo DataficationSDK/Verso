@@ -22,7 +22,7 @@ public sealed class NotebookDebugger
     private readonly Dictionary<Guid, SortedSet<int>> _breakpoints = new();
 
     // How many lines of each cell came before the code its kernel was given, as of that cell's
-    // most recent debug run.
+    // most recent run, debugged or not.
     private readonly Dictionary<Guid, int> _lineOffsets = new();
 
     private readonly List<RunSession> _sessions = new();
@@ -170,15 +170,47 @@ public sealed class NotebookDebugger
     /// <param name="cellId">The cell being run.</param>
     /// <param name="lineOffset">How many lines of the cell come before the code the kernel is given.</param>
     /// <param name="cancellationToken">The run's own token. Cancelling it ends a stop.</param>
-    internal RunSession BeginRun(Guid cellId, int lineOffset, CancellationToken cancellationToken)
+    /// <param name="mayStop">
+    /// Whether the run may stop. One that may not is given a session with no breakpoints that
+    /// answers any stop by carrying on. The kernel still prepares the cell as it does for a run
+    /// that stops, so a later run can stop in a function this one defined.
+    /// </param>
+    internal RunSession BeginRun(
+        Guid cellId, int lineOffset, CancellationToken cancellationToken, bool mayStop = true)
     {
-        var session = new RunSession(this, cancellationToken);
+        RecordRun(cellId, lineOffset);
+
+        var session = new RunSession(this, cancellationToken, mayStop);
+
+        // A run that may not stop has no breakpoints to hear about.
+        if (mayStop)
+            lock (_lock) _sessions.Add(session);
+        return session;
+    }
+
+    /// <summary>
+    /// Notes how far down a cell the code its kernel was given starts, for every run of the cell
+    /// and not only a debugged one. A kernel can stop in any cell it has run, in a function one
+    /// cell defined and another called, so its breakpoints and stops are translated by the offset
+    /// of that cell's latest run, whether or not debugging was on at the time.
+    /// </summary>
+    /// <param name="cellId">The cell being run.</param>
+    /// <param name="lineOffset">How many lines of the cell come before the code the kernel is given.</param>
+    internal void RecordRun(Guid cellId, int lineOffset)
+    {
+        lineOffset = Math.Max(0, lineOffset);
+        bool moved;
         lock (_lock)
         {
-            _lineOffsets[cellId] = Math.Max(0, lineOffset);
-            _sessions.Add(session);
+            moved = _lineOffsets.GetValueOrDefault(cellId) != lineOffset
+                && _enabled && _breakpoints.ContainsKey(cellId);
+            _lineOffsets[cellId] = lineOffset;
         }
-        return session;
+
+        // The cell's breakpoints now sit at other lines of the kernel's code, and a run already
+        // under way may be holding the old ones.
+        if (moved)
+            NotifyBreakpointsChanged();
     }
 
     private void EndRun(RunSession session)
@@ -280,19 +312,24 @@ public sealed class NotebookDebugger
     {
         private readonly NotebookDebugger _owner;
         private readonly CancellationToken _runToken;
+        private readonly bool _mayStop;
 
-        public RunSession(NotebookDebugger owner, CancellationToken runToken)
+        public RunSession(NotebookDebugger owner, CancellationToken runToken, bool mayStop = true)
         {
             _owner = owner;
             _runToken = runToken;
+            _mayStop = mayStop;
         }
 
         public event Action? BreakpointsChanged;
 
-        public IReadOnlyCollection<int> GetBreakpoints(Guid cellId) => _owner.GetKernelBreakpoints(cellId);
+        public IReadOnlyCollection<int> GetBreakpoints(Guid cellId)
+            => _mayStop ? _owner.GetKernelBreakpoints(cellId) : NoLines;
 
         public Task<DebugResumeAction> StopAsync(DebugStop stop, CancellationToken cancellationToken = default)
-            => _owner.StopAsync(stop, _runToken, cancellationToken);
+            => _mayStop
+                ? _owner.StopAsync(stop, _runToken, cancellationToken)
+                : Task.FromResult(DebugResumeAction.Continue);
 
         internal void RaiseBreakpointsChanged() => BreakpointsChanged?.Invoke();
 
