@@ -162,10 +162,7 @@ public static class BackgroundFaultMonitor
                 // Marking it observed keeps the default behavior (which under some
                 // configurations tears the process down) from applying to notebook code.
                 e.SetObserved();
-                if (IsFrontEndPlumbing(e.Exception))
-                    return;
-
-                Record("Unhandled exception in background work", e.Exception);
+                ReportUnobserved(e.Exception);
             };
 
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
@@ -176,6 +173,18 @@ public static class BackgroundFaultMonitor
                 Record("Unhandled exception on a background thread", e.ExceptionObject as Exception);
             };
         }
+    }
+
+    /// <summary>
+    /// What is done with the failure of a task nobody waited for: reported to the notebooks,
+    /// unless it is the web front end's own.
+    /// </summary>
+    internal static void ReportUnobserved(Exception? exception)
+    {
+        if (IsFrontEndPlumbing(exception))
+            return;
+
+        Record("Unhandled exception in background work", exception);
     }
 
     // The parts of the web framework that carry a notebook page: the circuit a server-rendered page
@@ -209,13 +218,22 @@ public static class BackgroundFaultMonitor
     /// <summary>
     /// Whether a fault belongs to the web front end and to nothing a notebook did: every exception
     /// in it was thrown from the front end's transport, and nothing on its way there was code from
-    /// a cell, from Verso, or from a library a cell loaded.
+    /// a cell or from Verso.
     /// </summary>
     /// <remarks>
-    /// Deliberately narrow. A cell that starts a task and lets it fail inside some library is still
-    /// reported, whatever the library, because a frame that cannot be placed counts as the cell's.
-    /// Only a fault with nothing but framework beneath it, thrown from the code that carries the
-    /// page, is set aside.
+    /// <para>
+    /// Deliberately narrow. Only a fault thrown from the code that carries the page, with nothing
+    /// but framework beneath it and nothing wrapped inside it, is set aside. A frame that cannot be
+    /// placed counts as the cell's: a cell compiles to types with no namespace, and code made at
+    /// run time has no type at all.
+    /// </para>
+    /// <para>
+    /// The rule goes by namespace, so it has two known limits. A package whose own namespace begins
+    /// with <c>System</c> or <c>Microsoft.Extensions</c> reads as framework when it sits beneath
+    /// such a fault. And a call from the server to the page that somebody starts and does not wait
+    /// for leaves no trace of who started it, so its failure is set aside as well. Nothing in a
+    /// notebook can make such a call, and a caller that waits for it is on the stack and is told.
+    /// </para>
     /// </remarks>
     internal static bool IsFrontEndPlumbing(Exception? exception)
     {
@@ -239,6 +257,10 @@ public static class BackgroundFaultMonitor
 
     private static bool ThrownAndCarriedByTheFrontEnd(Exception fault)
     {
+        // One that wraps another began somewhere else, and that somewhere is not examined here.
+        if (fault.InnerException is not null)
+            return false;
+
         System.Diagnostics.StackFrame[] frames;
         try
         {
@@ -254,7 +276,7 @@ public static class BackgroundFaultMonitor
 
         for (var i = 0; i < frames.Length; i++)
         {
-            // A frame with no type to its name is generated code, which is what a cell compiles to.
+            // No namespace is what a cell's own types have, and no type is code made at run time.
             var home = frames[i].GetMethod()?.DeclaringType?.Namespace;
             if (home is null)
                 return false;
