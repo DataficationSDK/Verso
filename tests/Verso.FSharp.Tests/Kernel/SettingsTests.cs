@@ -141,6 +141,66 @@ public sealed class SettingsTests
     }
 
     [TestMethod]
+    public async Task EveryLangVersionOnOffer_StartsAKernelThatRuns()
+    {
+        var choices = ((IExtensionSettings)new FSharpKernel()).SettingDefinitions
+            .First(d => d.Name == "langVersion").Constraints!.Choices!;
+
+        foreach (var choice in choices)
+        {
+            var kernel = new FSharpKernel();
+            try
+            {
+                await ((IExtensionSettings)kernel).ApplySettingsAsync(new Dictionary<string, object?>
+                {
+                    ["langVersion"] = choice
+                });
+                await kernel.InitializeAsync();
+
+                var outputs = await kernel.ExecuteAsync("1 + 41", new Verso.Testing.Stubs.StubExecutionContext());
+
+                Assert.IsTrue(outputs.Any(o => !o.IsError && o.Content.Contains("42")),
+                    "language version " + choice + " did not run a cell");
+            }
+            catch (Exception ex) when (ex is not AssertFailedException)
+            {
+                Assert.Fail("language version " + choice + " did not start a kernel: " + ex.Message);
+            }
+            finally
+            {
+                await kernel.DisposeAsync();
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task ALangVersionTheCompilerNoLongerAccepts_BecomesTheOldestItDoes()
+    {
+        // A notebook saved when these were on offer still names one.
+        foreach (var old in new[] { "5.0", "6.0", "7.0", "4.7" })
+        {
+            var kernel = new FSharpKernel();
+            try
+            {
+                await ((IExtensionSettings)kernel).ApplySettingsAsync(new Dictionary<string, object?>
+                {
+                    ["langVersion"] = old
+                });
+
+                Assert.AreEqual("8.0", ((IExtensionSettings)kernel).GetSettingValues()["langVersion"], old);
+
+                await kernel.InitializeAsync();
+                var outputs = await kernel.ExecuteAsync("1 + 41", new Verso.Testing.Stubs.StubExecutionContext());
+                Assert.IsTrue(outputs.Any(o => !o.IsError && o.Content.Contains("42")), old);
+            }
+            finally
+            {
+                await kernel.DisposeAsync();
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task ApplySettingsAsync_PublishPrivateBindings_UpdatesOption()
     {
         var kernel = new FSharpKernel();
@@ -179,7 +239,7 @@ public sealed class SettingsTests
         await settings.ApplySettingsAsync(new Dictionary<string, object?>
         {
             ["warningLevel"] = 0,
-            ["langVersion"] = "6.0",
+            ["langVersion"] = "9.0",
             ["publishPrivateBindings"] = true,
             ["maxCollectionDisplay"] = 200
         });
@@ -187,7 +247,7 @@ public sealed class SettingsTests
         var values = settings.GetSettingValues();
         Assert.AreEqual(4, values.Count);
         Assert.AreEqual(0, values["warningLevel"]);
-        Assert.AreEqual("6.0", values["langVersion"]);
+        Assert.AreEqual("9.0", values["langVersion"]);
         Assert.AreEqual(true, values["publishPrivateBindings"]);
         Assert.AreEqual(200, values["maxCollectionDisplay"]);
     }
