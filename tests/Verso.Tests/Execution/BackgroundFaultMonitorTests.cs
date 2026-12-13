@@ -25,6 +25,114 @@ public sealed class BackgroundFaultMonitorTests
         BackgroundFaultMonitor.ResetForTesting();
     }
 
+    // --- faults that are the web front end's own ---
+
+    [TestMethod]
+    public void AFaultThrownAndCarriedByTheFrontEnd_IsNotANotebooksFailure()
+    {
+        // What a closed browser tab leaves behind: the framework's own call back to the page
+        // fails, on a task nobody waits for, with nothing but framework beneath it.
+        var fault = ThrownFrom("Microsoft.AspNetCore.Components.Server.Circuits", "RemoteJSRuntime", "EndInvokeDotNet");
+
+        Assert.IsTrue(BackgroundFaultMonitor.IsFrontEndPlumbing(fault));
+        Assert.IsTrue(BackgroundFaultMonitor.IsFrontEndPlumbing(new AggregateException(fault)),
+            "an unobserved task exception arrives wrapped");
+    }
+
+    [TestMethod]
+    public void AFaultFromAnywhereElse_IsStillReported()
+    {
+        // Thrown by code with no framework name on it, as a cell's own code is.
+        Assert.IsFalse(BackgroundFaultMonitor.IsFrontEndPlumbing(Thrown(() => throw new InvalidOperationException("mine"))));
+
+        // Thrown inside a library, but not the part of the framework that carries the page.
+        Assert.IsFalse(BackgroundFaultMonitor.IsFrontEndPlumbing(ThrownFrom("System.Net.Http", "HttpClient", "Send")));
+        Assert.IsFalse(BackgroundFaultMonitor.IsFrontEndPlumbing(ThrownFrom("Microsoft.AspNetCore.Routing", "Router", "Match")));
+
+        // A name that only starts the same way is somebody else's.
+        Assert.IsFalse(BackgroundFaultMonitor.IsFrontEndPlumbing(ThrownFrom("Microsoft.JSInteropHelpers", "Bridge", "Call")));
+
+        // One that never was thrown has no place it came from.
+        Assert.IsFalse(BackgroundFaultMonitor.IsFrontEndPlumbing(new InvalidOperationException("never thrown")));
+        Assert.IsFalse(BackgroundFaultMonitor.IsFrontEndPlumbing(null));
+    }
+
+    [TestMethod]
+    public void AFrontEndFaultWithACellsCodeBeneathIt_IsStillReported()
+    {
+        // The same framework method, reached from code that is not the framework's: whoever
+        // called it is who needs to hear about it.
+        var thrower = (Action)MethodThatThrows("Microsoft.AspNetCore.Components.Server.Circuits", "RemoteJSRuntime", "EndInvokeDotNet")
+            .CreateDelegate(typeof(Action));
+        var fault = Thrown(() => thrower());
+
+        Assert.IsFalse(BackgroundFaultMonitor.IsFrontEndPlumbing(fault),
+            "a frame the framework does not own is beneath it");
+    }
+
+    [TestMethod]
+    public void AFrontEndFaultAmongOthers_IsStillReported()
+    {
+        var mixed = new AggregateException(
+            ThrownFrom("Microsoft.AspNetCore.Components.Server.Circuits", "RemoteJSRuntime", "EndInvokeDotNet"),
+            Thrown(() => throw new InvalidOperationException("mine")));
+
+        Assert.IsFalse(BackgroundFaultMonitor.IsFrontEndPlumbing(mixed));
+    }
+
+    private static Exception Thrown(Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
+
+        throw new AssertFailedException("Nothing was thrown.");
+    }
+
+    /// <summary>
+    /// An exception whose only frame is a method of the given name in the given namespace, as the
+    /// runtime's own task machinery would call it: through a delegate, with none of this test's
+    /// code beneath it on the exception's own stack.
+    /// </summary>
+    private static Exception ThrownFrom(string @namespace, string type, string method)
+    {
+        var thrower = (Action)MethodThatThrows(@namespace, type, method).CreateDelegate(typeof(Action));
+        var task = Task.Factory.StartNew(thrower, CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
+        try
+        {
+            task.Wait();
+        }
+        catch (AggregateException ex)
+        {
+            return ex.InnerException!;
+        }
+
+        throw new AssertFailedException("Nothing was thrown.");
+    }
+
+    // A real method in a real type of the given namespace, made at run time, whose body throws.
+    private static System.Reflection.MethodInfo MethodThatThrows(string @namespace, string type, string method)
+    {
+        var assembly = System.Reflection.Emit.AssemblyBuilder.DefineDynamicAssembly(
+            new System.Reflection.AssemblyName("Made." + Guid.NewGuid().ToString("N")),
+            System.Reflection.Emit.AssemblyBuilderAccess.Run);
+        var made = assembly.DefineDynamicModule("m").DefineType(
+            @namespace + "." + type,
+            System.Reflection.TypeAttributes.Public | System.Reflection.TypeAttributes.Abstract | System.Reflection.TypeAttributes.Sealed);
+        var body = made.DefineMethod(
+            method,
+            System.Reflection.MethodAttributes.Public | System.Reflection.MethodAttributes.Static,
+            typeof(void), Type.EmptyTypes).GetILGenerator();
+        body.Emit(System.Reflection.Emit.OpCodes.Newobj, typeof(NullReferenceException).GetConstructor(Type.EmptyTypes)!);
+        body.Emit(System.Reflection.Emit.OpCodes.Throw);
+        return made.CreateType().GetMethod(method)!;
+    }
+
     // --- the queue itself ---
 
     [TestMethod]

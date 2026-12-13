@@ -125,6 +125,13 @@ public sealed class BackgroundFaultSink
 /// open notebook. Reporting it in more places than it belongs is the right way to be wrong: a
 /// failure nobody is told about is exactly what this exists to prevent.
 /// </para>
+/// <para>
+/// One kind of fault is not reported at all: one that begins and ends inside the web front end's
+/// own plumbing. A browser tab that closes or reloads while a call between the page and the server
+/// is in flight can leave the framework with a task that fails and that nobody waits for. No
+/// notebook started it and no cell can do anything about it, yet it would land on whichever cell
+/// ran next and mark that cell as failed. See <see cref="IsFrontEndPlumbing"/>.
+/// </para>
 /// </summary>
 public static class BackgroundFaultMonitor
 {
@@ -155,6 +162,9 @@ public static class BackgroundFaultMonitor
                 // Marking it observed keeps the default behavior (which under some
                 // configurations tears the process down) from applying to notebook code.
                 e.SetObserved();
+                if (IsFrontEndPlumbing(e.Exception))
+                    return;
+
                 Record("Unhandled exception in background work", e.Exception);
             };
 
@@ -166,6 +176,99 @@ public static class BackgroundFaultMonitor
                 Record("Unhandled exception on a background thread", e.ExceptionObject as Exception);
             };
         }
+    }
+
+    // The parts of the web framework that carry a notebook page: the circuit a server-rendered page
+    // runs in, the connection under it, and calls between the page and the server.
+    private static readonly string[] FrontEndTransport =
+    {
+        "Microsoft.AspNetCore.Components.Server",
+        "Microsoft.AspNetCore.SignalR",
+        "Microsoft.AspNetCore.Http.Connections",
+        "Microsoft.JSInterop",
+    };
+
+    // What may appear beneath such a fault without making it anybody else's: the rest of the web
+    // framework and the runtime's own task machinery.
+    private static readonly string[] FrameworkOnly =
+    {
+        "Microsoft.AspNetCore",
+        "Microsoft.JSInterop",
+        "Microsoft.Extensions",
+        "System",
+    };
+
+    /// <summary>
+    /// Whether a fault belongs to the web front end and to nothing a notebook did: every exception
+    /// in it was thrown from the front end's transport, and nothing on its way there was code from
+    /// a cell, from Verso, or from a library a cell loaded.
+    /// </summary>
+    /// <remarks>
+    /// Deliberately narrow. A cell that starts a task and lets it fail inside some library is still
+    /// reported, whatever the library, because a frame that cannot be placed counts as the cell's.
+    /// Only a fault with nothing but framework beneath it, thrown from the code that carries the
+    /// page, is set aside.
+    /// </remarks>
+    internal static bool IsFrontEndPlumbing(Exception? exception)
+    {
+        if (exception is null)
+            return false;
+
+        IReadOnlyList<Exception> faults = exception is AggregateException aggregate
+            ? aggregate.Flatten().InnerExceptions
+            : new[] { exception };
+        if (faults.Count == 0)
+            return false;
+
+        foreach (var fault in faults)
+        {
+            if (!ThrownAndCarriedByTheFrontEnd(fault))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool ThrownAndCarriedByTheFrontEnd(Exception fault)
+    {
+        System.Diagnostics.StackFrame[] frames;
+        try
+        {
+            frames = new System.Diagnostics.StackTrace(fault, fNeedFileInfo: false).GetFrames();
+        }
+        catch
+        {
+            return false;
+        }
+
+        if (frames.Length == 0)
+            return false;
+
+        for (var i = 0; i < frames.Length; i++)
+        {
+            // A frame with no type to its name is generated code, which is what a cell compiles to.
+            var home = frames[i].GetMethod()?.DeclaringType?.Namespace;
+            if (home is null)
+                return false;
+
+            if (!IsWithin(home, i == 0 ? FrontEndTransport : FrameworkOnly))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsWithin(string home, string[] roots)
+    {
+        foreach (var root in roots)
+        {
+            if (home.Length == root.Length
+                ? string.Equals(home, root, StringComparison.Ordinal)
+                : home.StartsWith(root + ".", StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>

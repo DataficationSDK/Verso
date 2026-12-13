@@ -125,6 +125,8 @@ Cell code can start work and return before that work finishes. When it then thro
 
 Neither runtime event says which notebook the work belonged to, so attribution is a heuristic. Each `Scaffold` registers a `BackgroundFaultSink`, and a fault goes to the single notebook that is inside a cell when it surfaces. When none or several are, it goes to all of them, on the grounds that a failure reported in more places than it happened is better than one nobody is told about. A host running one notebook, which includes the CLI and the VS Code extension, only ever has the one sink and is unaffected by the ambiguous case.
 
+One kind of fault is set aside and never reported: one thrown from the web front end's own transport (the circuit a server-rendered page runs in, the connection under it, and calls between the page and the server) with nothing but framework code beneath it. A browser tab that closes or reloads while such a call is in flight can leave the framework with a failure on a task nobody waits for. No cell started that work, and reporting it would mark whichever cell ran next as failed. A fault with any frame the framework does not own beneath it, a cell's code included, is reported as before.
+
 Each sink holds at most 100 faults. Past that the oldest are dropped and the report says how many, since a queue belonging to an idle or closed notebook is never drained.
 
 ## Render-Only Flow
