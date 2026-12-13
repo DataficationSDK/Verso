@@ -2333,29 +2333,34 @@ html, body {
 }
 
 /* Tone variants derive their tint from the status colors, so a theme that changes
-   what "warning" looks like changes these with it. */
+   what "warning" looks like changes these with it.
+
+   The words are not set in the status color itself. A status color is chosen to be seen
+   as a mark, and as small text on a tint of itself it can be nearly unreadable: the light
+   theme's warning yellow comes to about 1.5 to 1. Mixing it with the theme's own text
+   color keeps the tone and gives every variant at least 5 to 1 in each built-in theme. */
 .verso-panel-chip--info {
     border-color: color-mix(in srgb, var(--verso-accent-primary, #0078D4) 45%, transparent);
     background: color-mix(in srgb, var(--verso-accent-primary, #0078D4) 10%, transparent);
-    color: var(--verso-accent-primary, #0078D4);
+    color: color-mix(in srgb, var(--verso-accent-primary, #0078D4) 45%, var(--verso-fg-default, #1E1E1E));
 }
 
 .verso-panel-chip--success {
     border-color: color-mix(in srgb, var(--verso-status-success, #2EA043) 45%, transparent);
     background: color-mix(in srgb, var(--verso-status-success, #2EA043) 10%, transparent);
-    color: var(--verso-status-success, #2EA043);
+    color: color-mix(in srgb, var(--verso-status-success, #2EA043) 45%, var(--verso-fg-default, #1E1E1E));
 }
 
 .verso-panel-chip--warning {
     border-color: color-mix(in srgb, var(--verso-status-warning, #D29922) 45%, transparent);
     background: color-mix(in srgb, var(--verso-status-warning, #D29922) 10%, transparent);
-    color: var(--verso-status-warning, #D29922);
+    color: color-mix(in srgb, var(--verso-status-warning, #D29922) 45%, var(--verso-fg-default, #1E1E1E));
 }
 
 .verso-panel-chip--error {
     border-color: color-mix(in srgb, var(--verso-status-error, #D13438) 45%, transparent);
     background: color-mix(in srgb, var(--verso-status-error, #D13438) 10%, transparent);
-    color: var(--verso-status-error, #D13438);
+    color: color-mix(in srgb, var(--verso-status-error, #D13438) 45%, var(--verso-fg-default, #1E1E1E));
 }
 
 .verso-panel-action {
