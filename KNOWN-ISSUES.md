@@ -11,6 +11,8 @@
 | [VERSO-005](#verso-005-jupyter-f-import-share-uses-untyped-variable-binding) | Jupyter F# import `#!share` uses untyped variable binding | Open | Verso.FSharp |
 | [VERSO-006](#verso-006-blazor-wasm-webview-fails-to-initialize-in-github-codespaces) | Blazor WASM webview fails to initialize in GitHub Codespaces | Mitigated | Verso.VSCode |
 | [VERSO-007](#verso-007-object-tree-view-can-produce-oversized-output-for-complex-framework-types) | Object tree view can produce oversized output for complex framework types | Mitigated | Verso |
+| [VERSO-008](#verso-008-c-variables-list-is-empty-at-every-stop-in-a-cell-that-has-a-lambda-inside-a-method-with-a-ref-out-or-in-parameter) | C# Variables list is empty at every stop in a cell that has a lambda inside a method with a `ref`, `out` or `in` parameter | Open | Verso |
+| [VERSO-009](#verso-009-a-c-iterator-advanced-from-two-places-loses-a-caller-from-the-call-stack-and-misleads-step-over) | A C# iterator advanced from two places loses a caller from the call stack and misleads Step Over | Open | Verso |
 
 ---
 
@@ -249,3 +251,76 @@ The cap itself overshoots slightly. It is tested when a value is about to be ren
 ### Planned improvement
 
 Framework types with useful members but an unhelpful `ToString()` lose information at depth 2 and deeper. `Task<T>` is the clearest case: it renders as its raw type name where it previously showed `Result`, `Status` and `IsCompleted`. Types such as `System.Data.DataTable` and `Lazy<T>` are affected the same way, while types with meaningful `ToString()` output such as `Stopwatch`, `Uri` and `TimeSpan` read well. Narrowing the opacity rule from all of `System.*` and `Microsoft.*` to reflection namespaces specifically would preserve those members, at the cost of reintroducing fan-out for any other framework type with a wide property graph.
+
+---
+
+## VERSO-008: C# Variables list is empty at every stop in a cell that has a lambda inside a method with a `ref`, `out` or `in` parameter
+
+| | |
+|---|---|
+| **Status** | Open |
+| **Affected** | Verso (C# kernel, cell debugging) |
+| **Severity** | Low |
+
+### Symptom
+
+With debugging on, a C# cell stops at its breakpoints as usual, but the Debug panel's Variables list is empty at every stop in that cell, including stops on lines far from the cause. Breakpoints, stepping, and the call stack are unaffected, and nothing in the panel says why the list is empty.
+
+It happens when the cell declares a method that takes a `ref`, `out` or `in` parameter and that method contains a lambda or local function with a statement body:
+
+```csharp
+bool TryTotal(List<int> xs, out int total)
+{
+    total = 0;
+    var sum = 0;
+    xs.ForEach(x =>
+    {
+        sum += x;
+    });
+    total = sum;
+    return true;
+}
+```
+
+### Root cause
+
+The C# kernel prepares a cell for stopping by adding a check before each statement, and the check reads every variable in scope so the panel can show it. For a statement inside the lambda, that includes the enclosing method's `out` parameter, which C# does not allow a lambda to read (CS1628). The prepared cell does not compile, so the kernel prepares it again without the variable reads, and the whole cell runs that way.
+
+### Workaround
+
+Any one of these brings the list back:
+
+- Replace the lambda with a loop, such as `foreach (var x in xs) sum += x;`.
+- Give the lambda an expression body, such as `xs.ForEach(x => sum += x);`.
+- Move the method into a cell of its own. The variables are dropped one cell at a time, so the cell that calls the method keeps its list.
+
+Tracked in [#144](https://github.com/DataficationSDK/Verso/issues/144).
+
+---
+
+## VERSO-009: A C# iterator advanced from two places loses a caller from the call stack and misleads Step Over
+
+| | |
+|---|---|
+| **Status** | Open |
+| **Affected** | Verso (C# kernel, cell debugging) |
+| **Severity** | Low |
+
+### Symptom
+
+A C# cell defines an iterator, a function that uses `yield`, and the iterator is advanced from more than one place: for example, the cell calls `MoveNext()` on it once and then hands the enumerator to a function that calls `MoveNext()` again. At a stop reached after the second advance:
+
+- The call stack leaves out the function that made the second advance, and lists the functions it calls directly under the cell.
+- **Step over** on a line of that function can stop inside the function the line calls, as **Step into** would.
+
+An iterator that is only ever advanced from one place, which is what a `foreach` loop or a LINQ query over it does, is not affected.
+
+### Root cause
+
+The debugger notes who called an iterator when its body first starts running, and goes back to that note each time the iterator yields. When a later advance comes from a different caller, the note is out of date: the debugger takes the first caller to be the current one, so the real caller drops out of the stack and the calls it makes are counted one level too shallow.
+
+### Workaround
+
+Consume the iterator in one place while debugging, with a `foreach` loop or by copying it into a list with `ToList()` before passing it on. Where that is not practical, set a breakpoint on the line you want to reach and use **Continue** in place of **Step over**.
+
+Tracked in [#146](https://github.com/DataficationSDK/Verso/issues/146).
