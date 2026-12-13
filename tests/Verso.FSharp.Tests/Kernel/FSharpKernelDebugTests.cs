@@ -625,17 +625,58 @@ public sealed class FSharpKernelDebugTests
     [TestMethod]
     public async Task ARuntimeError_ReportsTheSameErrorAsAnOrdinaryRun()
     {
-        const string failing = "let boom () =\n    let x = 1\n    failwithf \"bang %d\" x\nboom ()";
+        const string failing = "let boom () : int =\n    let x = 1\n    failwithf \"bang %d\" x\nboom ()";
 
         var expected = await _kernel.ExecuteAsync(failing, new StubExecutionContext());
 
         var context = new StubExecutionContext();
         var outputs = await _kernel.DebugAsync(failing, context, new FakeDebugSession());
 
+        Assert.IsNotNull(_kernel.LastPreparedText, "The cell was prepared.");
         Assert.IsTrue(outputs[^1].IsError);
         Assert.AreEqual(expected[^1].Content, outputs[^1].Content);
         Assert.AreEqual(expected[^1].ErrorName, outputs[^1].ErrorName);
+
+        // The lines in the stack trace are the cell's own, not the prepared text's. (The call to
+        // failwithf is a tail call, so the function's own frame is gone in both runs.)
+        StringAssert.Contains(expected[^1].ErrorStackTrace, "input.fsx:line 4");
+        StringAssert.Contains(outputs[^1].ErrorStackTrace, "input.fsx:line 4");
         Assert.AreEqual(LinesIn(expected[^1].ErrorStackTrace), LinesIn(outputs[^1].ErrorStackTrace));
+        Assert.AreEqual(0, context.WrittenOutputs.Count(o => o.Content.StartsWith("This cell", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public async Task AnErrorFSharpInteractiveRaisesOnlyWhenItRuns_IsTheSameAsAnOrdinaryRun_WithNoNote()
+    {
+        // F# Interactive gives a last line's value a type only as it evaluates, so a value it
+        // cannot type passes the checks made before the run and fails in the run itself.
+        const string cell = "let boom () =\n    let x = 1\n    failwithf \"bang %d\" x\nboom ()";
+
+        var expected = await _kernel.ExecuteAsync(cell, new StubExecutionContext());
+        Assert.IsTrue(expected[^1].IsError);
+
+        var context = new StubExecutionContext();
+        var outputs = await _kernel.DebugAsync(cell, context, new FakeDebugSession());
+
+        CollectionAssert.AreEqual(expected.Select(o => o.Content).ToArray(), outputs.Select(o => o.Content).ToArray());
+        Assert.AreEqual(0, context.WrittenOutputs.Count(o => o.Content == Strings.Debug_FSharp_CellNotPausable),
+            "The cell's own error says why it did not run.");
+    }
+
+    [TestMethod]
+    public async Task APreparedTextThatReadsDifferently_IsNotRun()
+    {
+        // Compiles, draws the same warnings, and would print 43 rather than 42. Only the
+        // comparison of the two syntax trees can tell.
+        _kernel.PreparedTextOverride = text => text.Replace("x + 1", "x + 2");
+
+        var context = new StubExecutionContext();
+        var outputs = await _kernel.DebugAsync("let f x =\n    let y = x + 1\n    y\nf 41", context, new FakeDebugSession());
+
+        AssertNoError(outputs);
+        Assert.AreEqual("42", outputs[^1].Content);
+        Assert.AreEqual(Strings.Debug_FSharp_CellNotPausable, context.WrittenOutputs[0].Content);
+        StringAssert.Contains(_kernel.LastPreparationProblem, "reads differently");
     }
 
     [TestMethod]

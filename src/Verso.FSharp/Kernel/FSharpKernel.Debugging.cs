@@ -103,13 +103,21 @@ public sealed partial class FSharpKernel
         if (result.HasCompilationErrors && !string.IsNullOrEmpty(result.CompilationErrorText))
         {
             // The prepared text passed every check made before running it, yet F# Interactive
-            // would not compile it. Nothing has run, so the cell runs as written instead and the
-            // user never sees an error raised in text they did not write.
+            // would not compile it. A few errors are only raised as F# Interactive evaluates, such
+            // as a last line whose value it cannot give a type to. Nothing has run, so the cell runs
+            // as written instead and the user never sees an error raised in text they did not write.
             debug.Abandoned(unit);
             LastPreparationProblem = "F# Interactive did not compile the prepared text: " + result.CompilationErrorText;
-            await context.WriteOutputAsync(new CellOutput("text/plain", Strings.Debug_FSharp_CellNotPausable))
-                .ConfigureAwait(false);
-            return await RunUnpreparedAsync(fsi, debug, processedCode, context, console).ConfigureAwait(false);
+            var asWritten = await RunUnpreparedAsync(fsi, debug, processedCode, context, console).ConfigureAwait(false);
+
+            // When the cell as written fails to compile too, its own error says why it did not run,
+            // and the debugger has nothing to add.
+            if (!asWritten.HasCompilationErrors)
+            {
+                await context.WriteOutputAsync(new CellOutput("text/plain", Strings.Debug_FSharp_CellNotPausable))
+                    .ConfigureAwait(false);
+            }
+            return asWritten;
         }
 
         if (result.HasCompilationErrors || result.ResultValue is Exception)
