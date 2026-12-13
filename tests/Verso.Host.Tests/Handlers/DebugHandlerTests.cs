@@ -560,6 +560,79 @@ public class DebugHandlerTests
         Assert.IsFalse(HostSession.IsAnsweredWhileRunning("debug/resume "));
     }
 
+    // --- when the client goes ---
+
+    [TestMethod]
+    public async Task AbandonRunningCells_CancelsAStoppedCell_RatherThanLettingItRunOn()
+    {
+        // Writing to a client that has gone is normally ignored without an error.
+        var (kernel, result, debugging) = await AbandonAStoppedCellAsync(writesFail: false);
+
+        Assert.IsFalse(kernel.CarriedOn,
+            "the stop ends with the run cancelled, not released to run on to the end of the cell");
+        Assert.AreEqual(Execution.ExecutionResult.ExecutionStatus.Cancelled, result.Status);
+        Assert.IsFalse(debugging, "debugging is off, so nothing queued behind the run can stop either");
+    }
+
+    [TestMethod]
+    public async Task AbandonRunningCells_CancelsAStoppedCell_EvenWhenTellingTheClientFails()
+    {
+        var (kernel, result, debugging) = await AbandonAStoppedCellAsync(writesFail: true);
+
+        Assert.IsFalse(kernel.CarriedOn,
+            "the stop ends with the run cancelled, not released to run on to the end of the cell");
+
+        // Usually Cancelled. The cell clears its own stop on the way out, and when it gets there
+        // before debugging is turned off it is the one whose write to the client fails, which
+        // ends the run as Failed. Either way the run has ended.
+        Assert.AreNotEqual(Execution.ExecutionResult.ExecutionStatus.Success, result.Status);
+        Assert.IsFalse(debugging, "debugging is off, so nothing queued behind the run can stop either");
+    }
+
+    private static async Task<(StoppingKernel Kernel, Execution.ExecutionResult Result, bool Debugging)>
+        AbandonAStoppedCellAsync(bool writesFail)
+    {
+        var notifications = new List<string>();
+        var clientGone = false;
+        var session = new HostSession(text =>
+        {
+            if (clientGone && writesFail) throw new IOException("Broken pipe");
+            lock (notifications) notifications.Add(text);
+        });
+        await using (session)
+        {
+            var opened = await NotebookHandler.HandleOpenAsync(
+                session, ToParams(new NotebookOpenParams { Content = "" }));
+            var ns = session.GetSession(opened.NotebookId);
+
+            var kernel = new StoppingKernel(cellId => new DebugStop(DebugStopReason.Breakpoint, new[]
+            {
+                new DebugFrame("", cellId, 1, Array.Empty<DebugVariable>()),
+            }));
+            ns.Scaffold.DefaultKernelId = kernel.LanguageId;
+            ns.Scaffold.RegisterKernel(kernel);
+            var cell = ns.Scaffold.AddCell(source: "only");
+            ns.Scaffold.Debugger.Enabled = true;
+
+            // The token execution/run hands the cell, which is the one the session cancels.
+            var token = ns.GetExecutionToken();
+            var running = Task.Run(() => ns.Scaffold.ExecuteCellAsync(cell.Id, token));
+
+            // Until the client has been told of the stop the cell is not yet waiting at it, and
+            // a write failing before then would end the run for a reason of its own.
+            await WaitUntilAsync(
+                () => DebugStates(notifications).Any(state =>
+                    state.TryGetProperty("stop", out var stop) && stop.ValueKind == JsonValueKind.Object),
+                "the stop to be announced");
+
+            clientGone = true;
+            session.AbandonRunningCells();
+
+            var result = await running.WaitAsync(Patience);
+            return (kernel, result, ns.Scaffold.Debugger.Enabled);
+        }
+    }
+
     // --- notebook/getLanguages ---
 
     [TestMethod]
@@ -627,6 +700,9 @@ public class DebugHandlerTests
 
         public StoppingKernel(Func<Guid, DebugStop> stop) => _stop = stop;
 
+        /// <summary>Whether the cell went on past its stop, as it does when the stop is released.</summary>
+        public bool CarriedOn { get; private set; }
+
         public string ExtensionId => "com.test.debughandler";
         public string Name => "Stopping";
         public string Version => "1.0.0";
@@ -647,6 +723,7 @@ public class DebugHandlerTests
             string code, IExecutionContext context, IDebugSession session)
         {
             await session.StopAsync(_stop(context.CellId));
+            CarriedOn = true;
             return Array.Empty<CellOutput>();
         }
 
