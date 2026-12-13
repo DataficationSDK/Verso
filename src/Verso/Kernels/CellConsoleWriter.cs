@@ -11,6 +11,10 @@ namespace Verso.Kernels;
 /// </remarks>
 internal sealed class CellConsoleWriter : StringWriter
 {
+    // Long enough for a write in progress to finish, and short against the time a stop waits for a
+    // person.
+    private static readonly TimeSpan StopReadPatience = TimeSpan.FromMilliseconds(100);
+
     private volatile bool _copyWanted;
     private volatile string _copy = "";
 
@@ -32,6 +36,31 @@ internal sealed class CellConsoleWriter : StringWriter
         _copyWanted = true;
         Shared.Flush();
         return _copy;
+    }
+
+    /// <summary>
+    /// Everything written so far, read by a thread that is about to stop at a breakpoint and is
+    /// holding every other thread's stop back while it does. Falls back to the text as it was last
+    /// read when a write is in progress and does not finish promptly.
+    /// </summary>
+    /// <remarks>
+    /// A write of a value calls the value's <c>ToString</c> with the console held, and a
+    /// <c>ToString</c> the cell wrote can reach a breakpoint of its own. That thread then waits for
+    /// this one's stop to be over while this one waits for its write to be over, and neither would
+    /// ever move. The console's writer takes its calls one at a time by locking itself, so asking
+    /// for that lock with a limit is what breaks the tie.
+    /// </remarks>
+    public string ReadAtAStop()
+    {
+        if (!Monitor.TryEnter(Shared, StopReadPatience)) return _copy;
+        try
+        {
+            return ReadWhileRunning();
+        }
+        finally
+        {
+            Monitor.Exit(Shared);
+        }
     }
 
     /// <summary>

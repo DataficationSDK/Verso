@@ -571,7 +571,7 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
                 if (_closed) return;
 
                 // Text is only ever added, so the same length is the same text.
-                var text = _writer.ReadWhileRunning();
+                var text = _writer.ReadAtAStop();
                 if (text.Length == _shownLength) return;
 
                 try
