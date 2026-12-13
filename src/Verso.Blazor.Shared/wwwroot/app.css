@@ -247,6 +247,28 @@ html, body {
     color: var(--verso-fg-muted, #858585);
 }
 
+/* A tooltip that shows a value in full instead of naming a control. The value is the point of
+   it, so it is set as code and in the ordinary text color, and the box is wide enough for a
+   value of a few hundred characters to stay a readable shape. */
+.verso-tooltip--value {
+    max-width: min(460px, calc(100vw - 16px));
+}
+
+.verso-tooltip--value .verso-tooltip-name {
+    font-family: var(--verso-font-family-mono, monospace);
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
+}
+
+.verso-tooltip--value .verso-tooltip-desc {
+    max-height: 60vh;
+    overflow: hidden;
+    font-family: var(--verso-font-family-mono, monospace);
+    color: var(--verso-fg-default, #1E1E1E);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .verso-tooltip {
         transition: none;
@@ -2469,29 +2491,118 @@ html, body {
     gap: 8px;
 }
 
-/* A value can be far longer than the panel is wide. The name and type keep to their
-   content and the value takes what is left, wrapping rather than being cut off, since
-   the value is what the reader came to see. */
+/* The variables table sits in a panel a few hundred pixels wide, and a value can be far
+   longer than that. Each row therefore keeps to a few lines: the name and the type stay on
+   one line and are cut with an ellipsis, and the value takes what is left and shows its
+   first three lines. Nothing is lost by that. Resting the pointer on a row shows whatever
+   it cuts short, and a long value can be opened in place. */
+.verso-debug-variables th {
+    white-space: nowrap;
+}
+
 .verso-debug-variables td {
-    max-width: none;
+    padding: 4px 6px;
+    border-bottom: 1px solid var(--verso-border-default, #E0E0E0);
     vertical-align: top;
-    white-space: normal;
-    overflow-wrap: anywhere;
+    line-height: 1.45;
+}
+
+.verso-debug-variables tbody tr:last-child td {
+    border-bottom: none;
+}
+
+.verso-debug-variable:hover {
+    background: var(--verso-cell-hover-background, #F8F8F8);
+}
+
+.verso-debug-variables td:first-child,
+.verso-debug-variables td:nth-child(2) {
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .verso-debug-variables td:first-child {
     font-family: var(--verso-font-family-mono, monospace);
     font-size: 11.5px;
-    white-space: nowrap;
 }
 
 .verso-debug-variables td:nth-child(2) {
+    max-width: 84px;
     color: var(--verso-fg-muted, #6E6E6E);
+}
+
+/* The value column is the one that grows, so a table of short names gives it the room. */
+.verso-debug-variables td:last-child {
+    width: 100%;
 }
 
 .verso-debug-variables .verso-variable-preview {
     font-family: var(--verso-font-family-mono, monospace);
     font-size: 11.5px;
+}
+
+.verso-debug-value-cell {
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+}
+
+.verso-debug-value {
+    flex: 1;
+    min-width: 0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+
+.verso-debug-value-toggle {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: none;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--verso-fg-muted, #6E6E6E);
+    cursor: pointer;
+}
+
+.verso-debug-value-toggle:hover {
+    background: var(--verso-border-default, #E0E0E0);
+    color: var(--verso-fg-default, #1E1E1E);
+}
+
+.verso-debug-value-toggle:focus-visible {
+    outline: 2px solid var(--verso-accent-primary, #0078D4);
+    outline-offset: 1px;
+}
+
+.verso-debug-value-toggle[aria-expanded="true"] svg {
+    transform: rotate(180deg);
+}
+
+/* An open row shows everything it has. The name and the type wrap inside the width they
+   already had, so opening one row does not move the columns of the others. A very long
+   value scrolls inside its own row instead of pushing the rest of the panel away. */
+.verso-debug-variable--open td:first-child,
+.verso-debug-variable--open td:nth-child(2) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.verso-debug-variable--open .verso-debug-value {
+    display: block;
+    max-height: 260px;
+    overflow: auto;
+    white-space: pre-wrap;
 }
 
 /* === Breakpoints and the stopped line, drawn inside the cell editor ===

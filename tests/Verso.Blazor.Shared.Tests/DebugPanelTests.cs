@@ -60,6 +60,9 @@ public sealed class DebugPanelTests : BunitTestContext
             }),
         });
 
+    private DebugStop StopWith(params DebugVariable[] variables)
+        => new(DebugStopReason.Breakpoint, new[] { new DebugFrame("", _second.Id, 1, variables) });
+
     private static IElement ButtonWithText(IRenderedFragment cut, string text)
         => cut.FindAll("button").Single(b => b.TextContent.Trim() == text);
 
@@ -251,6 +254,82 @@ public sealed class DebugPanelTests : BunitTestContext
         var first = cut.Find("tr.verso-debug-variable");
         Assert.AreEqual("int", first.Children[1].TextContent);
         Assert.AreEqual("1", first.Children[2].TextContent);
+    }
+
+    [TestMethod]
+    public void AVariablesRow_CarriesItsWholeValue_ForTheTooltipThatShowsWhatTheRowCutsShort()
+    {
+        var text = "\"" + new string('x', 300) + "\"";
+        _service.DebugState = Enabled(StopWith(new DebugVariable("text", "string", text)));
+
+        var row = Render().Find("tr.verso-debug-variable");
+
+        Assert.AreEqual("text · string", row.GetAttribute("data-verso-tip"));
+        Assert.AreEqual(text, row.GetAttribute("data-verso-tip-desc"));
+        Assert.AreEqual("value", row.GetAttribute("data-verso-tip-kind"));
+    }
+
+    [TestMethod]
+    public void ALongValue_HasAButtonThatOpensItInPlace_AndAShortOneDoesNot()
+    {
+        _service.DebugState = Enabled(StopWith(
+            new DebugVariable("count", "int", "3"),
+            new DebugVariable("text", "string", "\"" + new string('x', 300) + "\"")));
+        var cut = Render();
+
+        var rows = cut.FindAll("tr.verso-debug-variable");
+        Assert.AreEqual(0, rows[0].QuerySelectorAll(".verso-debug-value-toggle").Length);
+        var toggle = rows[1].QuerySelector(".verso-debug-value-toggle")!;
+        Assert.AreEqual("false", toggle.GetAttribute("aria-expanded"));
+        Assert.AreEqual(string.Format(UI.Debug_Variables_ShowAll, "text"), toggle.GetAttribute("aria-label"));
+
+        toggle.Click();
+
+        var open = cut.FindAll("tr.verso-debug-variable")[1];
+        Assert.IsTrue(open.ClassList.Contains("verso-debug-variable--open"));
+        Assert.AreEqual("true", open.QuerySelector(".verso-debug-value-toggle")!.GetAttribute("aria-expanded"));
+        Assert.AreEqual(
+            string.Format(UI.Debug_Variables_ShowLess, "text"),
+            open.QuerySelector(".verso-debug-value-toggle")!.GetAttribute("aria-label"));
+        Assert.AreEqual("", open.GetAttribute("data-verso-tip"), "An open row shows everything, so it has nothing more to say on hover.");
+
+        open.QuerySelector(".verso-debug-value-toggle")!.Click();
+
+        Assert.IsFalse(cut.FindAll("tr.verso-debug-variable")[1].ClassList.Contains("verso-debug-variable--open"));
+    }
+
+    [TestMethod]
+    public void AValueWithLineBreaks_CanBeOpened_HoweverShortItIs()
+    {
+        _service.DebugState = Enabled(StopWith(new DebugVariable("lines", "string", "\"a\nb\"")));
+
+        Assert.AreEqual(1, Render().FindAll(".verso-debug-value-toggle").Count);
+    }
+
+    [TestMethod]
+    public void AnOpenValue_StaysOpenAtTheNextStop_AndClosesWhenDebuggingIsTurnedOff()
+    {
+        var text = new DebugVariable("text", "string", "\"" + new string('x', 300) + "\"");
+        _service.DebugState = Enabled(StopWith(text));
+        var cut = Render();
+        cut.Find(".verso-debug-value-toggle").Click();
+
+        // Stepping is a new stop with the same names in scope. A value opened to be watched
+        // is still being watched.
+        _service.DebugState = Enabled(StopWith(text));
+        cut.InvokeAsync(() => _service.RaiseDebugStateChanged());
+        cut.WaitForAssertion(() => Assert.AreEqual(1, cut.FindAll("tr.verso-debug-variable--open").Count));
+
+        _service.DebugState = DebugSnapshot.Off;
+        cut.InvokeAsync(() => _service.RaiseDebugStateChanged());
+        _service.DebugState = Enabled(StopWith(text));
+        cut.InvokeAsync(() => _service.RaiseDebugStateChanged());
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.AreEqual(1, cut.FindAll("tr.verso-debug-variable").Count);
+            Assert.AreEqual(0, cut.FindAll("tr.verso-debug-variable--open").Count);
+        });
     }
 
     [TestMethod]

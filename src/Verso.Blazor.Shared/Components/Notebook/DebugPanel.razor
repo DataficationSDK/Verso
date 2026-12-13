@@ -113,12 +113,27 @@
                                 </tr>
                             </thead>
                             <tbody>
+                                @* A row shows the start of its value. Resting the pointer on it shows
+                                   the whole of whatever the row cuts short, and a value long enough
+                                   to be cut has a button that opens it in place, which is also the
+                                   only way to read it without a pointer or to select part of it. *@
                                 @foreach (var variable in variables)
                                 {
-                                    <tr class="verso-debug-variable" @key="variable.Name">
-                                        <td>@variable.Name</td>
+                                    var name = variable.Name;
+                                    var isOpen = _openVariables.Contains(name);
+                                    <tr class="verso-debug-variable @(isOpen ? "verso-debug-variable--open" : "")" @key="name"
+                                        data-verso-tip="@(isOpen ? "" : name + " \u00B7 " + variable.TypeName)"
+                                        data-verso-tip-desc="@variable.Value"
+                                        data-verso-tip-kind="value">
+                                        <td>@name</td>
                                         <td>@variable.TypeName</td>
-                                        <td class="verso-variable-preview">@variable.Value</td>
+                                        <td class="verso-variable-preview"><div class="verso-debug-value-cell"><div class="verso-debug-value">@variable.Value</div>@if (IsLong(variable.Value))
+                                            {<button class="verso-debug-value-toggle" type="button"
+                                                     aria-expanded="@(isOpen ? "true" : "false")"
+                                                     aria-label="@string.Format(isOpen ? UI.Debug_Variables_ShowLess : UI.Debug_Variables_ShowAll, name)"
+                                                     @onclick="() => ToggleVariable(name)">
+                                                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+                                            </button>}</div></td>
                                     </tr>
                                 }
                             </tbody>
@@ -187,6 +202,14 @@
     private int _selectedFrame;
     private DebugStop? _selectedFrameStop;
 
+    // The variables whose values are shown in full, by name. Kept from one stop to the next, so a
+    // value opened to be watched stays open while the cell is stepped.
+    private readonly HashSet<string> _openVariables = new(StringComparer.Ordinal);
+
+    // Roughly what three lines of the value column hold at the panel's usual width. A shorter
+    // value is never cut, so it is not given a button that would do nothing.
+    private const int LongValueLength = 36;
+
     private sealed record BreakpointRow(Guid CellId, int CellNumber, int Line);
 
     private int SelectedFrameIndex
@@ -224,6 +247,7 @@
     private void ReadState()
     {
         _state = Service.DebugState;
+        if (!_state.Enabled) _openVariables.Clear();
 
         // Listed in the order the cells appear rather than the order the breakpoints were set,
         // which is the order the reader will meet them in.
@@ -297,6 +321,14 @@
 
         if (stop.Frames[index].CellId is { } cellId)
             await OnNavigate.InvokeAsync(cellId);
+    }
+
+    private static bool IsLong(string value) => value.Length > LongValueLength || value.Contains('\n');
+
+    private void ToggleVariable(string name)
+    {
+        if (!_openVariables.Remove(name))
+            _openVariables.Add(name);
     }
 
     private Task RemoveBreakpointAsync(Guid cellId, int line)

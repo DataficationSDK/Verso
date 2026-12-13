@@ -622,6 +622,14 @@
     <value>No variables to show for this call.</value>
     <comment>Shown in place of the variables table when the selected call has no variables to show, either because none are in scope there or because the language does not report them for that call.</comment>
   </data>
+  <data name="Debug_Variables_ShowAll" xml:space="preserve">
+    <value>Show all of {0}</value>
+    <comment>Accessible name of the small button beside a long value in the Debug panel's variables table, which opens the whole value in place. {0} is the variable's name, as written in the code.</comment>
+  </data>
+  <data name="Debug_Variables_ShowLess" xml:space="preserve">
+    <value>Show less of {0}</value>
+    <comment>Accessible name of the same button once the value is open, which closes it back to its first lines. {0} is the variable's name, as written in the code.</comment>
+  </data>
   <data name="DiffPicker_Compare" xml:space="preserve">
     <value>Compare</value>
     <comment>The confirming button in both comparison dialogs. Keep it to one word if the language allows.</comment>

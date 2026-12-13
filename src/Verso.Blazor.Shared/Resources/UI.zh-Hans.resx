@@ -481,6 +481,12 @@
   <data name="Debug_Variables_Empty" xml:space="preserve">
     <value>此调用没有可显示的变量。</value>
   </data>
+  <data name="Debug_Variables_ShowAll" xml:space="preserve">
+    <value>显示 {0} 的全部内容</value>
+  </data>
+  <data name="Debug_Variables_ShowLess" xml:space="preserve">
+    <value>收起 {0}</value>
+  </data>
   <data name="DiffPicker_Compare" xml:space="preserve">
     <value>比较</value>
   </data>

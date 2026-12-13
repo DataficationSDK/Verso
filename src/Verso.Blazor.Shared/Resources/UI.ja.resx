@@ -481,6 +481,12 @@
   <data name="Debug_Variables_Empty" xml:space="preserve">
     <value>この呼び出しには表示できる変数がありません。</value>
   </data>
+  <data name="Debug_Variables_ShowAll" xml:space="preserve">
+    <value>{0} をすべて表示</value>
+  </data>
+  <data name="Debug_Variables_ShowLess" xml:space="preserve">
+    <value>{0} を折りたたむ</value>
+  </data>
   <data name="DiffPicker_Compare" xml:space="preserve">
     <value>比較</value>
   </data>
