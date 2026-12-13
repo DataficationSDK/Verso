@@ -602,6 +602,48 @@ public sealed class CSharpKernelDebugTests
     }
 
     [TestMethod]
+    public async Task AStop_DoesNotWaitForAWriteThatIsWaitingForTheStop()
+    {
+        var thing = new StubExecutionContext();
+        AssertNoError(await _kernel.DebugAsync(
+            "class Thing\n{\n    public override string ToString()\n    {\n        var text = \"thing\";\n        return text;\n    }\n}",
+            thing, new FakeDebugSession()));
+
+        // One thread writes a value whose ToString stops, which it reaches with the console held.
+        // The cell's own thread stops in a loop meanwhile, and each stop reads the console.
+        var context = new StubExecutionContext();
+        var writerStopped = "writer-stopped-" + Guid.NewGuid().ToString("N");
+        var session = new FakeDebugSession()
+            .SetBreakpoints(thing.CellId, 6)
+            .SetBreakpoints(context.CellId, 10);
+        session.OnStop = stop =>
+        {
+            if (stop.Frames[0].CellId == thing.CellId)
+                AppDomain.CurrentDomain.SetData(writerStopped, true);
+        };
+
+        var run = _kernel.DebugAsync(
+            string.Join("\n",
+                "var writing = new[] { true };",
+                "var writer = new System.Threading.Thread(() =>",
+                "{",
+                "    while (writing[0]) System.Console.Out.WriteLine((object)new Thing());",
+                "}) { IsBackground = true };",
+                "writer.Start();",
+                "while (System.AppDomain.CurrentDomain.GetData(\"" + writerStopped + "\") == null) System.Threading.Thread.Sleep(1);",
+                "for (var round = 0; round < 10; round++)",
+                "{",
+                "    System.Threading.Thread.Sleep(5);",
+                "}",
+                "writing[0] = false;",
+                "writer.Join();"),
+            context, session);
+
+        AssertNoError(await run.WaitAsync(Patience));
+        Assert.AreEqual(10, session.Stops.Count(s => s.Frames[0].CellId == context.CellId));
+    }
+
+    [TestMethod]
     public async Task StoppingACell_KeepsWhatItPrintedBeforeTheStop()
     {
         using var cts = new CancellationTokenSource();
