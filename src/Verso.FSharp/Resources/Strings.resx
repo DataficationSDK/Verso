@@ -58,6 +58,22 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
+  <data name="Debug_FSharp_CellLoadsCode" xml:space="preserve">
+    <value>This cell loads a script or a reference, which debugging cannot prepare yet, so it ran without stopping at its breakpoints.</value>
+    <comment>Shown as a line of cell output when debugging is on and an F# cell uses #r, #load, #I or #i. Those directives stay as written. The cell still ran normally, and functions from other cells can still stop it.</comment>
+  </data>
+  <data name="Debug_FSharp_CellNotPausable" xml:space="preserve">
+    <value>This cell could not be prepared for debugging, so it ran without stopping at its breakpoints.</value>
+    <comment>Shown as a line of cell output when debugging is on and an F# cell uses a construct the debugger cannot add its stopping points to. The cell still ran normally.</comment>
+  </data>
+  <data name="Debug_FSharp_HostUnsupported" xml:space="preserve">
+    <value>Debugging F# cells is not available in this host, so this cell ran without stopping at its breakpoints.</value>
+    <comment>Shown as a line of cell output when debugging is on but the application running Verso keeps the F# kernel where its stopping points cannot be reached. The cell still ran normally.</comment>
+  </data>
+  <data name="Debug_FSharp_NoVariables" xml:space="preserve">
+    <value>This cell's variables could not be prepared for debugging, so it stops at its breakpoints without showing them.</value>
+    <comment>Shown as a line of cell output when debugging is on and an F# cell can be stopped, but the values in scope cannot be read at its stops. The Variables list stays empty while it is stopped.</comment>
+  </data>
   <data name="Extension_Description" xml:space="preserve">
     <value>F# Interactive language kernel extension for Verso notebooks.</value>
     <comment>What this extension is, shown wherever extensions are listed.</comment>

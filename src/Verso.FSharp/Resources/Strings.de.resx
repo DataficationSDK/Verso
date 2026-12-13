@@ -58,6 +58,18 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
+  <data name="Debug_FSharp_CellLoadsCode" xml:space="preserve">
+    <value>Diese Zelle lädt ein Skript oder einen Verweis, was das Debuggen noch nicht vorbereiten kann, und wurde daher ausgeführt, ohne an ihren Haltepunkten anzuhalten.</value>
+  </data>
+  <data name="Debug_FSharp_CellNotPausable" xml:space="preserve">
+    <value>Diese Zelle konnte nicht für das Debuggen vorbereitet werden und wurde daher ausgeführt, ohne an ihren Haltepunkten anzuhalten.</value>
+  </data>
+  <data name="Debug_FSharp_HostUnsupported" xml:space="preserve">
+    <value>Das Debuggen von F#-Zellen ist in diesem Host nicht verfügbar, daher wurde diese Zelle ausgeführt, ohne an ihren Haltepunkten anzuhalten.</value>
+  </data>
+  <data name="Debug_FSharp_NoVariables" xml:space="preserve">
+    <value>Die Variablen dieser Zelle konnten nicht für das Debuggen vorbereitet werden. Sie hält daher an ihren Haltepunkten an, ohne sie anzuzeigen.</value>
+  </data>
   <data name="Extension_Description" xml:space="preserve">
     <value>F# Interactive-Sprachkernel als Erweiterung für Verso-Notebooks.</value>
   </data>

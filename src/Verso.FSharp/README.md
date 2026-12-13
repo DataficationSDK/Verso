@@ -17,6 +17,11 @@ Full F# scripting powered by FSharp.Compiler.Service. Latest F# language version
 - **Rich data formatting** for discriminated unions, records, options, results, maps, sets, tuples, and collections
 - **Configurable settings** for warning level, language version, private binding visibility, and collection display limits
 - **Polyglot Notebooks migration** with automatic conversion of `#!fsharp`/`#!f#`, `#!set`, and `#!share` patterns during `.ipynb` and `.dib` import
+- **Cell debugging**: breakpoints, stepping into functions defined in other cells, the call stack, and the variables in scope
+
+### Debugging
+
+With debugging turned on in the notebook, an F# cell can stop at a breakpoint and be stepped through. The kernel prepares the cell by adding a check before each statement, keeping every line and column of the code where it was, and confirms that the prepared cell compiles with the same warnings and reads the same as the cell before running it. A cell it cannot prepare, including one that uses `#r`, `#load`, `#I`, `#i` or any other directive except `#nowarn`, says so in its output and runs as written. A call to a member that may take a lambda as a quotation or a LINQ expression tree, such as `AsQueryable().Where(...)`, gets no stops inside it, while the rest of the cell stops as usual. Generic values are not listed among a stop's variables. Stops happen in the cell's statements and in the bodies of functions, methods, multi-line lambdas, match arms, branches, loops, `try` blocks, and `task`, `async` and `seq` bodies. `inline` functions, quotations, constructors, properties, object expressions, one-line lambdas and other computation expressions run without stopping. With debugging off, cells run exactly as before. See the [debugging guide](https://github.com/DataficationSDK/Verso/blob/main/docs/guides/debugging-cells.md#f-cells) for the details.
 
 ## Installation
 

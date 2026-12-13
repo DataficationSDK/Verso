@@ -84,12 +84,12 @@ public class HostPanelsTests
         Assert.IsFalse(HostPanels.CanDebug(Array.Empty<KernelLanguageInfo>()));
         Assert.IsFalse(HostPanels.CanDebug(new[]
         {
-            new KernelLanguageInfo("fsharp", "F#"),
+            new KernelLanguageInfo("sql", "SQL"),
             new KernelLanguageInfo("powershell", "PowerShell")
         }));
         Assert.IsTrue(HostPanels.CanDebug(new[]
         {
-            new KernelLanguageInfo("fsharp", "F#"),
+            new KernelLanguageInfo("powershell", "PowerShell"),
             new KernelLanguageInfo("python", "Python", SupportsDebugging: true)
         }));
     }
