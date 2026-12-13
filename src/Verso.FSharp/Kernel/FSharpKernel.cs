@@ -80,7 +80,7 @@ public sealed class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanti
         new SettingDefinition("langVersion", Strings.Setting_LangVersion_Label,
             Strings.Setting_LangVersion_Description,
             SettingType.StringChoice, "preview", "Compiler",
-            new SettingConstraints(Choices: new[] { "default", "latest", "latestmajor", "preview", "5.0", "6.0", "7.0", "8.0", "9.0", "10.0" })),
+            new SettingConstraints(Choices: new[] { "default", "latest", "latestmajor", "preview", OldestLangVersion, "9.0", "10.0" })),
         new SettingDefinition("publishPrivateBindings", Strings.Setting_PublishPrivateBindings_Label,
             Strings.Setting_PublishPrivateBindings_Description,
             SettingType.Boolean, false, "Variables"),
@@ -114,6 +114,25 @@ public sealed class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanti
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// The oldest F# language version the compiler still accepts. Asked for an older one it
+    /// refuses to create a session at all, which leaves the kernel unable to start.
+    /// </summary>
+    internal const string OldestLangVersion = "8.0";
+
+    // A notebook saved when older versions were on offer still names one. It gets the oldest
+    // version that works, which is the nearest thing to what it asked for, in place of a kernel
+    // that cannot start.
+    private static string SupportedLangVersion(string asked)
+    {
+        var oldest = decimal.Parse(OldestLangVersion, System.Globalization.CultureInfo.InvariantCulture);
+        return decimal.TryParse(asked, System.Globalization.NumberStyles.AllowDecimalPoint,
+                   System.Globalization.CultureInfo.InvariantCulture, out var version)
+               && version < oldest
+            ? OldestLangVersion
+            : asked;
+    }
+
     private static FSharpKernelOptions ApplyValues(
         FSharpKernelOptions current, IReadOnlyDictionary<string, object?> values)
     {
@@ -123,7 +142,7 @@ public sealed class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanti
             result = result with { WarningLevel = Math.Clamp(Convert.ToInt32(wl), 0, 5) };
 
         if (values.TryGetValue("langVersion", out var lv) && lv is not null)
-            result = result with { LangVersion = lv.ToString()! };
+            result = result with { LangVersion = SupportedLangVersion(lv.ToString()!) };
 
         if (values.TryGetValue("publishPrivateBindings", out var ppb) && ppb is not null)
             result = result with { PublishPrivateBindings = Convert.ToBoolean(ppb) };
