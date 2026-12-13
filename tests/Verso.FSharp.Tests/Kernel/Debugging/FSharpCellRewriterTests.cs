@@ -1,4 +1,5 @@
 using Verso.Abstractions;
+using Verso.FSharp.Kernel;
 using Verso.FSharp.Kernel.Debugging;
 
 namespace Verso.FSharp.Tests.Kernel.Debugging;
@@ -827,6 +828,260 @@ public sealed class FSharpCellRewriterTests
                 "h3.E.ToString()"));
 
         Assert.IsTrue(harness.Stops.Count > 0);
+    }
+
+    [TestMethod]
+    public void ANamedArgumentThatSetsAField_IsLeftAsWritten()
+    {
+        using var harness = RunQuoting(
+            Cell(Expressions + "type FH() =",
+                "    [<DefaultValue>] val mutable E : Expression<Func<int,int>>",
+                "let before = 1",
+                "let fh = FH(E = (fun x ->",
+                "    x + 1))",
+                "fh.E.ToString()"),
+            Cell(Expressions + "type Made() =",
+                "    [<DefaultValue>] val mutable E : Expression<Func<int,int>>",
+                "type Make =",
+                "    static member New(n: int) = Made()",
+                "let m = Make.New(1, E = (fun x ->",
+                "    x + 2))",
+                "m.E.ToString()"),
+            Cell(Expressions + "type FG<'T>() =",
+                "    [<DefaultValue>] val mutable V : 'T",
+                "let g = FG<Expression<Func<int,int>>>(V = (fun x ->",
+                "    x + 3))",
+                "g.V.ToString()"));
+
+        // The rest of each cell still stops.
+        CollectionAssert.Contains(LinesStoppedInTheirOwnCell(harness, 0), 5);
+        CollectionAssert.Contains(LinesStoppedInTheirOwnCell(harness, 0), 8);
+        CollectionAssert.DoesNotContain(LinesStoppedInTheirOwnCell(harness, 0), 7);
+    }
+
+    [TestMethod]
+    public void ReflectedDefinitionThroughAnAlias_IsLeftAsWritten()
+    {
+        const string Read = "Quotations.Expr.TryGetReflectedDefinition(typeof<Marker>.DeclaringType.GetMethod(\"{0}\")) |> Option.map string";
+        using var harness = RunQuoting(
+            Cell(
+                "type RD = ReflectedDefinitionAttribute",
+                "type Marker = class end",
+                "[<RD>]",
+                "let f x =",
+                "    let y = x + 1",
+                "    y * 2",
+                "let before = f 1",
+                string.Format(Read, "f")),
+            Cell(
+                "type RD2 = ReflectedDefinitionAttribute",
+                "[<RD2>]",
+                "module Reflected =",
+                "    type Marker = class end",
+                "    let g x =",
+                "        let z = x * 3",
+                "        z",
+                "Quotations.Expr.TryGetReflectedDefinition(typeof<Reflected.Marker>.DeclaringType.GetMethod(\"g\")) |> Option.map string"),
+            Cell(
+                "[<RD>]",
+                "type Shape() =",
+                "    member _.Area(w: int) =",
+                "        let a = w * w",
+                "        a",
+                "Quotations.Expr.TryGetReflectedDefinition(typeof<Shape>.GetMethod(\"Area\")) |> Option.map string"),
+            Cell(
+                "type Shape2() =",
+                "    [<RD>]",
+                "    member _.Area(w: int) =",
+                "        let a = w + w",
+                "        a",
+                "Quotations.Expr.TryGetReflectedDefinition(typeof<Shape2>.GetMethod(\"Area\")) |> Option.map string"));
+
+        CollectionAssert.Contains(LinesStoppedInTheirOwnCell(harness, 0), 7);
+    }
+
+    [TestMethod]
+    public void ALiteralThroughAnAlias_IsLeftAlone()
+    {
+        using var harness = RunQuoting(Cell(
+            "type L = LiteralAttribute",
+            "[<L>]",
+            "let K =",
+            "    5",
+            "let k = K + 1",
+            "k"));
+
+        CollectionAssert.Contains(StoppedLines(harness), 5);
+    }
+
+    [TestMethod]
+    public void ABuilderThatQuotesItsBody_EndsAsAPlainRun()
+    {
+        // `async` made into a quotation by an extension. Its body cannot hold a check, so the cell
+        // runs as written, with a note, and ends as a plain run does.
+        var quoteAsync = Cell("type Microsoft.FSharp.Control.AsyncBuilder with", "    member _.Quote(e: Quotations.Expr<'T>) = e");
+        var quoted = Cell("let q =", "    async {", "        let a = 1", "        return a + 1 }", "string q");
+
+        using var sameCell = RunNotebook(quoteAsync + "\n" + quoted);
+        AssertEquivalent(sameCell, allowRefusals: true);
+        Assert.AreEqual(1, sameCell.Refused.Count, string.Join("\n", sameCell.Refused));
+
+        using var earlierCell = RunNotebook(quoteAsync, quoted);
+        AssertEquivalent(earlierCell, allowRefusals: true);
+        Assert.AreEqual(1, earlierCell.Refused.Count, string.Join("\n", earlierCell.Refused));
+
+        using var opened = RunNotebook(
+            Cell("module Ext =", "    type Microsoft.FSharp.Control.AsyncBuilder with", "        member _.Quote(e: Quotations.Expr<'T>) = e"),
+            "open Ext\n" + quoted);
+        AssertEquivalent(opened, allowRefusals: true);
+        Assert.AreEqual(1, opened.Refused.Count, string.Join("\n", opened.Refused));
+    }
+
+    /// <summary>
+    /// Runs the cells with one of the rewriter's rules turned off, so that only the backstop
+    /// stands between a check and code F# turns into data. Every such cell must end as a plain
+    /// run does, run as written because its prepared text did not compile.
+    /// </summary>
+    private static void AssertTheBackstopHolds(FSharpCellRewriter.RewriteRules rules, params string[] cells)
+    {
+        using var harness = new EquivalenceHarness { Rules = rules };
+        harness.RunAll("cell", cells);
+
+        Assert.AreEqual("", string.Join("\n", harness.Differences), harness.Log.ToString());
+        Assert.IsTrue(harness.Refused.Count > 0, "With the rule off, a check reached quoted code.");
+        foreach (var refused in harness.Refused)
+            StringAssert.Contains(refused, "FS453", "Refused by the backstop, not by something else.");
+    }
+
+    [TestMethod]
+    public void TheBackstop_HoldsWithoutTheRuleForCallsThatMayQuote()
+    {
+        var rules = FSharpCellRewriter.RewriteRules.All with { QuotingCalls = false };
+        AssertTheBackstopHolds(rules,
+            Cell("type Q =", "    static member Q([<ReflectedDefinition>] e: Quotations.Expr<int -> int>) = e.ToString()",
+                "Q.Q(fun x ->", "    x + 1)"));
+        AssertTheBackstopHolds(rules,
+            Cell("open System.Linq", "let q =", "    [1; 2; 3].AsQueryable().Where(fun x ->", "        x > 1)",
+                "(q |> Seq.toList, q.Expression.ToString())"));
+        AssertTheBackstopHolds(rules,
+            Cell(Expressions + "type G =", "    static member Id<'T>(x: 'T) = x",
+                "let e = G.Id<Expression<Func<int,int>>>(fun x ->", "    x + 1)", "e.ToString()"));
+        AssertTheBackstopHolds(rules,
+            Cell(Expressions + "type P =", "    static member Many([<ParamArray>] es: Expression<Func<int,int>>[]) = es.Length",
+                "P.Many((fun x ->", "    x + 1), (fun y -> y))"));
+        AssertTheBackstopHolds(rules,
+            Cell(Expressions + "type C(e: Expression<Func<int,int>>) =", "    member _.S = e.ToString()",
+                "C(fun x ->", "    x + 1).S"));
+    }
+
+    [TestMethod]
+    public void TheBackstop_HoldsWithoutTheRuleForPropertiesAndFields()
+    {
+        var rules = FSharpCellRewriter.RewriteRules.All with { QuotingSetters = false };
+        AssertTheBackstopHolds(rules,
+            Cell(Expressions + "type Holder2() =", "    member val E : Expression<Func<int,int>> = null with get, set",
+                "let h2 = Holder2(E = (fun x ->", "    x + 1))", "h2.E.ToString()"));
+        AssertTheBackstopHolds(rules,
+            Cell(Expressions + "type FH() =", "    [<DefaultValue>] val mutable E : Expression<Func<int,int>>",
+                "let fh = FH(E = (fun x ->", "    x + 1))", "fh.E.ToString()"));
+        AssertTheBackstopHolds(rules,
+            Cell(Expressions + "type H3() =", "    member val E : Expression<Func<int,int>> = null with get, set",
+                "let h3 = H3()", "h3.E <- (fun x ->", "    x + 1)", "h3.E.ToString()"));
+    }
+
+    [TestMethod]
+    public void TheBackstop_HoldsWithoutTheRuleForReflectedDefinitions()
+    {
+        var rules = FSharpCellRewriter.RewriteRules.All with { QuotedDefinitions = false };
+        AssertTheBackstopHolds(rules,
+            Cell("type Marker = class end", "[<ReflectedDefinition>]", "let rd x =", "    let z = x * 2", "    z",
+                "Quotations.Expr.TryGetReflectedDefinition(typeof<Marker>.DeclaringType.GetMethod(\"rd\")) |> Option.map string"));
+        AssertTheBackstopHolds(rules,
+            Cell("[<ReflectedDefinition>]", "type Shape() =", "    member _.Area(w: int) =", "        let a = w * w", "        a",
+                "Quotations.Expr.TryGetReflectedDefinition(typeof<Shape>.GetMethod(\"Area\")) |> Option.map string"));
+        AssertTheBackstopHolds(rules,
+            Cell("[<ReflectedDefinition>]", "module Reflected =", "    type Marker = class end", "    let g x =",
+                "        let z = x * 3", "        z",
+                "Quotations.Expr.TryGetReflectedDefinition(typeof<Reflected.Marker>.DeclaringType.GetMethod(\"g\")) |> Option.map string"));
+    }
+
+    [TestMethod]
+    public void TheBackstop_HoldsWithoutTheRuleForBuilders()
+    {
+        var rules = FSharpCellRewriter.RewriteRules.All with { CoreBuildersOnly = false };
+
+        // A query refuses a statement among its operators for a reason of its own, before the
+        // quotation is reached; either way nothing has run and the cell ends as a plain run does.
+        using (var query = new EquivalenceHarness { Rules = rules })
+        {
+            query.Run("query", Cell("let q = query {", "    for x in [1; 2; 3] do", "    where (x > 1)", "    select (x * 10)", "}", "List.ofSeq q"));
+            Assert.AreEqual("", string.Join("\n", query.Differences));
+            Assert.AreEqual(1, query.Refused.Count);
+        }
+
+        AssertTheBackstopHolds(rules,
+            Cell("type Quoting() =",
+                "    member _.Return(x) = x",
+                "    member _.Zero() = ()",
+                "    member _.Combine(a: unit, b) = b",
+                "    member _.Delay(f) = f ()",
+                "    member _.Quote(e: Quotations.Expr<'T>) = e",
+                "let quoting = Quoting()",
+                "let quoted = quoting {",
+                "    let a = 1",
+                "    return a + 1 }",
+                "string quoted"));
+    }
+
+    [TestMethod]
+    public void WhenTheBackstopRefusesACell_NothingOfItHasRunBefore()
+    {
+        // The side effect sits ahead of the quoted code in the same cell. The prepared text is
+        // refused by the check made before running, so the cell runs once, as written.
+        using var harness = new EquivalenceHarness { Rules = FSharpCellRewriter.RewriteRules.All with { QuotedDefinitions = false } };
+        harness.RunAll("cell",
+            new[]
+            {
+                "let mutable runs = 0",
+                Cell(
+                    "runs <- runs + 1",
+                    "printfn \"side effect %d\" runs",
+                    "[<ReflectedDefinition>]",
+                    "let rd x =",
+                    "    let z = x * 2",
+                    "    z",
+                    "rd 3"),
+                "runs",
+            });
+
+        Assert.AreEqual("", string.Join("\n", harness.Differences), harness.Log.ToString());
+        Assert.AreEqual(1, harness.Refused.Count);
+        StringAssert.Contains(harness.Refused[0], "FS453");
+    }
+
+    [TestMethod]
+    public void TheInsertedText_DrawsNoWarningAtAnyWarningSetting()
+    {
+        var cells = new[]
+        {
+            Cell("let compute x =", "    let doubled = x * 2", "    let shifted =", "        let tmp = doubled + 1", "        tmp * 10",
+                "    doubled + shifted", "let answer = compute 5", "answer"),
+            Cell("let work (n: int) = task {", "    let a = n + 1", "    do! System.Threading.Tasks.Task.Delay(1)", "    return a * 2", "}",
+                "(work 4).Result"),
+            Cell("let nums = seq {", "    for i in 1 .. 3 do", "        yield i * 10", "}", "let evens = [ for i in 1 .. 6 do",
+                "                if i % 2 = 0 then", "                    i ]", "(List.ofSeq nums, evens)"),
+            Cell("let describe n =", "    match n with", "    | 0 -> \"zero\"", "    | _ ->", "        let s = string n", "        s",
+                "let safe () =", "    try", "        failwith \"x\"", "    with ex ->", "        ex.Message", "(describe 3, safe ())"),
+        };
+
+        foreach (var level in new[] { 0, 3, 4, 5 })
+        {
+            var args = FSharpKernelOptions.DefaultArgs.Concat(new[] { "--warnon:1182" }).ToList();
+            using var harness = new EquivalenceHarness(new FSharpKernelOptions { WarningLevel = level, FsiArgs = args });
+            harness.RunAll($"level {level}", cells);
+            AssertEquivalent(harness);
+            Assert.AreEqual(cells.Length, harness.Prepared.Count, $"Every cell is prepared at warning level {level}.");
+        }
     }
 
     [TestMethod]

@@ -49,6 +49,11 @@ internal sealed class FSharpCellRewriter
     private const string Box = "global.Microsoft.FSharp.Core.Operators.box";
     private const string RootFrame = "0L";
 
+    // A loop F# refuses inside a quotation; see InsertText. It is passed to `ignore` so that in a
+    // computation expression it stays an ordinary expression, never one of the builder's loops.
+    private const string Ignore = "global.Microsoft.FSharp.Core.Operators.ignore";
+    private const string Unquotable = "for _ = 0 downto 0 do";
+
     // A cell that touches a great many values would otherwise repeat every one of them at every
     // statement.
     private const int MaxCapturedPerStatement = 96;
@@ -107,8 +112,12 @@ internal sealed class FSharpCellRewriter
     private int _enterCount;
     private int _nextMutableScope = 1;
 
-    private FSharpCellRewriter(string code, IReadOnlyCollection<string> sessionValueNames, bool captureVariables)
+    private readonly RewriteRules _rules;
+
+    private FSharpCellRewriter(
+        string code, IReadOnlyCollection<string> sessionValueNames, bool captureVariables, RewriteRules rules)
     {
+        _rules = rules;
         _lines = code.Split('\n');
         _captureVariables = captureVariables;
         _sessionValueNames = new HashSet<string>(sessionValueNames, StringComparer.Ordinal);
@@ -122,13 +131,14 @@ internal sealed class FSharpCellRewriter
     /// <param name="check">The type check of that text against the session, for the variables' types.</param>
     /// <param name="sessionValueNames">The names of the values earlier cells left in the session.</param>
     /// <param name="captureVariables">Whether stops should report the variables in scope.</param>
+    /// <param name="rules">Which of the rules that keep checks out of quoted code apply; all by default.</param>
     /// <returns>
     /// The plan, which has no probes when the cell only declares things, and a
     /// <see cref="Plan.Refusal"/> when the cell holds something this rewriter does not handle.
     /// </returns>
     public static Plan Analyze(
         string code, FSharpParseFileResults parse, FSharpCheckFileResults check,
-        IReadOnlyCollection<string> sessionValueNames, bool captureVariables)
+        IReadOnlyCollection<string> sessionValueNames, bool captureVariables, RewriteRules? rules = null)
     {
         if (parse.ParseTree is not ParsedInput.ImplFile { Item: var file })
             return Plan.Refused("the cell is not an implementation file");
@@ -137,7 +147,7 @@ internal sealed class FSharpCellRewriter
         if (refusal is not null)
             return Plan.Refused(refusal);
 
-        var rewriter = new FSharpCellRewriter(code, sessionValueNames, captureVariables);
+        var rewriter = new FSharpCellRewriter(code, sessionValueNames, captureVariables, rules ?? RewriteRules.All);
         rewriter.ReadSymbols(file.Contents.Head.decls, check);
         rewriter.Run(file.Contents.Head);
         return rewriter.ToPlan();
@@ -250,6 +260,18 @@ internal sealed class FSharpCellRewriter
         }
     }
 
+    private static bool FieldMightQuote(FSharpField field)
+    {
+        try
+        {
+            return MightQuote(field.FieldType);
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
     /// <summary>
     /// Whether setting this property could turn a lambda into data: its own type is one that could.
     /// </summary>
@@ -313,6 +335,10 @@ internal sealed class FSharpCellRewriter
                 if (CallMightQuote(member)) _quotingCalls.Add(use.Range);
                 if (PropertyMightQuote(member)) _quotingProperties.Add(use.Range);
             }
+
+            // A field can be set by a named argument or by `<-` as a property can.
+            if (!use.IsFromDefinition && use.Symbol is FSharpField field && FieldMightQuote(field))
+                _quotingProperties.Add(use.Range);
         }
 
         if (!_captureVariables) return;
@@ -497,7 +523,7 @@ internal sealed class FSharpCellRewriter
 
                 case SynModuleDecl.NestedModule nested:
                 {
-                    if (nested.isRecursive || HasAttribute(nested.moduleInfo.attributes, "ReflectedDefinition"))
+                    if (nested.isRecursive || (_rules.QuotedDefinitions && HasAttribute(nested.moduleInfo.attributes, ReflectedDefinition)))
                         break;
 
                     var name = string.Join(".", nested.moduleInfo.longId.Select(id => id.idText));
@@ -547,7 +573,7 @@ internal sealed class FSharpCellRewriter
         foreach (var definition in types.typeDefns)
         {
             var info = definition.typeInfo;
-            if (HasAttribute(info.attributes, "ReflectedDefinition")) continue;
+            if (_rules.QuotedDefinitions && HasAttribute(info.attributes, ReflectedDefinition)) continue;
 
             var typeName = ctx.Path + string.Join(".", info.longId.Select(id => id.idText));
             var members = definition.members.ToList();
@@ -970,7 +996,8 @@ internal sealed class FSharpCellRewriter
                 return true;
         }
 
-        if (_quotingCalls.Any(use => Within(use, applied.Range))) return true;
+        if (_rules.QuotingCalls && _quotingCalls.Any(use => Within(use, applied.Range))) return true;
+        if (!_rules.QuotingSetters) return false;
 
         // A named argument, `Name = value`, can set a property of what the call makes.
         foreach (var name in NamedArguments(arguments))
@@ -983,6 +1010,7 @@ internal sealed class FSharpCellRewriter
 
     private bool SetsQuotingProperty(SynExpr set)
     {
+        if (!_rules.QuotingSetters) return false;
         var target = set switch
         {
             SynExpr.LongIdentSet longIdentSet => longIdentSet.longDotId.Range,
@@ -1047,9 +1075,9 @@ internal sealed class FSharpCellRewriter
     {
         // Only the builders F# itself provides are known to accept a plain statement in their
         // body without giving it a meaning of their own. Anything else is left exactly as written.
-        if (app.funcExpr is not SynExpr.Ident { ident: var builderIdent } || !CoreBuilders.Contains(builderIdent.idText))
+        if (app.funcExpr is not SynExpr.Ident { ident: var builderIdent })
             return;
-        if (!IsCoreBuilder(builderIdent))
+        if (_rules.CoreBuildersOnly && (!CoreBuilders.Contains(builderIdent.idText) || !IsCoreBuilder(builderIdent)))
             return;
 
         var builder = builderIdent.idText;
@@ -1440,18 +1468,60 @@ internal sealed class FSharpCellRewriter
     private static bool IsFunction(SynBinding binding)
         => binding.headPat is SynPat.LongIdent { argPats: SynArgPats.Pats pats } && !pats.pats.IsEmpty;
 
-    private static bool IsLiteral(SynBinding binding) => HasAttribute(binding.attributes, "Literal");
+    private const string ReflectedDefinition = "Microsoft.FSharp.Core.ReflectedDefinitionAttribute";
+    private const string Literal = "Microsoft.FSharp.Core.LiteralAttribute";
 
-    private static bool IsReflected(SynBinding binding) => HasAttribute(binding.attributes, "ReflectedDefinition");
+    private bool IsLiteral(SynBinding binding) => HasAttribute(binding.attributes, Literal);
 
-    private static bool HasAttribute(FSharpList<SynAttributeList> lists, string name)
+    private bool IsReflected(SynBinding binding)
+        => _rules.QuotedDefinitions && HasAttribute(binding.attributes, ReflectedDefinition);
+
+    /// <summary>
+    /// Whether one of the attributes is the given one. An attribute is recognised by what the check
+    /// resolved it to, so one written through a type abbreviation counts, and by its written name
+    /// as well, should the check not have resolved it.
+    /// </summary>
+    private bool HasAttribute(FSharpList<SynAttributeList> lists, string fullName)
     {
+        var shortName = fullName[(fullName.LastIndexOf('.') + 1)..];
         foreach (var list in lists)
         {
             foreach (var attribute in list.Attributes)
             {
                 var last = attribute.TypeName.LongIdent[^1].idText;
-                if (last == name || last == name + "Attribute") return true;
+                if (last + "Attribute" == shortName || last == shortName) return true;
+                if (ResolvesTo(attribute.TypeName.Range, fullName)) return true;
+            }
+        }
+        return false;
+    }
+
+    private bool ResolvesTo(Range written, string fullName)
+    {
+        foreach (var uses in _usesAt.Values)
+        {
+            foreach (var use in uses)
+            {
+                if (!Within(use.Range, written) && !Within(written, use.Range)) continue;
+                try
+                {
+                    var entity = use.Symbol switch
+                    {
+                        FSharpMemberOrFunctionOrValue { IsConstructor: true } constructor => constructor.DeclaringEntity?.Value,
+                        FSharpEntity typeEntity => typeEntity,
+                        _ => null,
+                    };
+                    while (entity is not null && entity.IsFSharpAbbreviation)
+                    {
+                        var abbreviated = Strip(entity.AbbreviatedType);
+                        entity = abbreviated.HasTypeDefinition ? abbreviated.TypeDefinition : null;
+                    }
+                    if (entity?.TryFullName?.Value == fullName) return true;
+                }
+                catch
+                {
+                    // A symbol FCS cannot place is not the attribute.
+                }
             }
         }
         return false;
@@ -1541,6 +1611,7 @@ internal sealed class FSharpCellRewriter
         var output = new StringBuilder();
         var lineMap = new List<int> { 0 };
         var written = new Dictionary<int, List<(int Line, int Col)>>();
+        var insertedLines = new HashSet<int>();
         var expected = 1;
         for (var i = 0; i < physical.Count; i++)
         {
@@ -1553,6 +1624,9 @@ internal sealed class FSharpCellRewriter
             output.Append(text);
             if (i < physical.Count - 1) output.Append('\n');
             lineMap.Add(tag);
+            // Only an insertion carries a list of columns, empty for a call's entry.
+            if (columns is not null)
+                insertedLines.Add(lineMap.Count - 1);
             if (site >= 0 && columns is not null)
                 written[site] = columns.Select(c => (lineMap.Count - 1, c)).ToList();
             expected = tag + 1;
@@ -1560,6 +1634,7 @@ internal sealed class FSharpCellRewriter
 
         LineMap = lineMap.ToArray();
         CapturesWritten = written;
+        InsertedLines = insertedLines;
         return output.ToString();
     }
 
@@ -1568,6 +1643,9 @@ internal sealed class FSharpCellRewriter
     /// name was written, as the line of that text and the column.
     /// </summary>
     private Dictionary<int, List<(int Line, int Col)>> CapturesWritten { get; set; } = new();
+
+    /// <summary>The lines of the text <see cref="Emit"/> wrote last that it inserted itself.</summary>
+    private HashSet<int> InsertedLines { get; set; } = new();
 
     /// <summary>
     /// For each line of the text <see cref="Emit"/> wrote last, counting from 1, the cell line F#
@@ -1590,22 +1668,39 @@ internal sealed class FSharpCellRewriter
     /// The text of an insertion, and where in it each captured name starts.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Nothing in it may resolve through a name a cell can define or open: no operator, and no
     /// unqualified function. A cell that defines its own <c>&amp;&amp;</c> or <c>box</c> would
     /// otherwise have its code run by every check. The text is keywords, literals, and names
     /// qualified from <c>global</c>.
+    /// </para>
+    /// <para>
+    /// Each insertion also holds a descending <c>for</c> loop over one item, passed to <c>ignore</c>
+    /// so that a computation expression reads it as an ordinary expression rather than one of the
+    /// builder's own loops. F# cannot put one in
+    /// a quotation, and says so when it checks the code, before any of it has run. That is the
+    /// backstop for every way inserted text could land in code F# turns into data: a quotation, a
+    /// <c>[&lt;ReflectedDefinition&gt;]</c> body, a lambda turned into a LINQ expression tree, or a
+    /// builder that quotes its body. The rules that keep insertions out of those places are what
+    /// let the rest of a cell stop; when one of them misses, the prepared text does not compile and
+    /// the cell runs as written. Outside a quotation the loop runs its body once, and only on the
+    /// way to a stop or, in a call's entry, while a run is being debugged.
+    /// </para>
     /// </remarks>
     private (string Text, List<int> NameColumns) InsertText(Insert insert, int handle)
     {
         var columns = new List<int>();
         if (insert.Site < 0)
-            return ("let " + FrameName + " = if " + Probes + ".Armed then " + Probes + ".Enter() else 0L", columns);
+        {
+            return ("let " + FrameName + " = if " + Probes + ".Armed then " + Ignore + " (" + Unquotable + " ()); "
+                + Probes + ".Enter() else 0L", columns);
+        }
 
         var site = _sites[insert.Site];
         var arguments = handle + ", " + insert.Site + ", " + site.Frame;
         var text = new StringBuilder()
             .Append("if ").Append(Probes).Append(".Armed then if ").Append(Probes).Append(".Hit(").Append(arguments)
-            .Append(") then ").Append(Probes).Append(".Pause(").Append(arguments).Append(", ");
+            .Append(") then ").Append(Ignore).Append(" (").Append(Unquotable).Append(' ').Append(Probes).Append(".Pause(").Append(arguments).Append(", ");
         if (site.Captured.Count == 0)
         {
             text.Append("[||]");
@@ -1622,7 +1717,7 @@ internal sealed class FSharpCellRewriter
             }
             text.Append(" |]");
         }
-        text.Append(')');
+        text.Append("))");
         return (text.ToString(), columns);
     }
 
@@ -1667,8 +1762,9 @@ internal sealed class FSharpCellRewriter
         // The same code can still be typed differently. A value F# would make generic stops being
         // generic when its right-hand side is no longer a plain expression, and nothing in the
         // syntax says so. Every definition must come out with the type it has in the cell.
-        var originalTypes = DefinitionTypes(originalCheck);
-        var rewrittenTypes = DefinitionTypes(rewrittenCheck);
+        var insertedLines = plan.Rewriter?.InsertedLines ?? new HashSet<int>();
+        var originalTypes = DefinitionTypes(originalCheck, _ => false);
+        var rewrittenTypes = DefinitionTypes(rewrittenCheck, insertedLines.Contains);
         for (var i = 0; i < Math.Max(originalTypes.Count, rewrittenTypes.Count); i++)
         {
             var a = i < originalTypes.Count ? originalTypes[i] : "(end)";
@@ -1684,13 +1780,13 @@ internal sealed class FSharpCellRewriter
     /// Every definition in a checked text, in the order written, with its inferred type and how
     /// many generic parameters it has. The rewriter's own definitions are left out.
     /// </summary>
-    private static List<string> DefinitionTypes(FSharpCheckFileResults check)
+    private static List<string> DefinitionTypes(FSharpCheckFileResults check, Func<int, bool> isInsertedLine)
     {
         var definitions = new List<(int Line, int Col, string Text)>();
         foreach (var use in check.GetAllUsesOfAllSymbolsInFile(FSharpOption<CancellationToken>.None))
         {
             if (!use.IsFromDefinition || use.Symbol is not FSharpMemberOrFunctionOrValue value) continue;
-            if (value.LogicalName == FrameName) continue;
+            if (value.LogicalName == FrameName || isInsertedLine(use.Range.StartLine)) continue;
 
             string text;
             try
@@ -1804,6 +1900,20 @@ internal sealed class FSharpCellRewriter
             .ToList();
 
     // ------------------------------------------------------------------ types
+
+    /// <summary>
+    /// The rules that keep inserted text out of code F# turns into data. All apply outside tests.
+    /// A test turns one off to show that the backstop in <see cref="InsertText"/> holds without it.
+    /// </summary>
+    /// <param name="QuotingCalls">No insertion inside a call to a member that could quote its argument.</param>
+    /// <param name="QuotingSetters">No insertion inside a named argument or a set of a property or field that could.</param>
+    /// <param name="QuotedDefinitions">No insertion inside a <c>[&lt;ReflectedDefinition&gt;]</c> binding, member, type or module.</param>
+    /// <param name="CoreBuildersOnly">Insertions in computation expressions of F#'s own builders only.</param>
+    internal sealed record RewriteRules(
+        bool QuotingCalls = true, bool QuotingSetters = true, bool QuotedDefinitions = true, bool CoreBuildersOnly = true)
+    {
+        public static readonly RewriteRules All = new();
+    }
 
     /// <summary>
     /// Where a cell can stop, ready to be written out once the handle its code will use is known.

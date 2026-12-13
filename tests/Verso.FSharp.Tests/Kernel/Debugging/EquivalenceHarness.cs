@@ -30,9 +30,21 @@ internal sealed class EquivalenceHarness : IDisposable
     private static readonly Regex GeneratedName = new(@"@\d+(-\d+)?");
     private static readonly Regex StackLine = new(@"input\.fsx:line (\d+)");
 
-    private readonly FsiSessionManager _plain = NewSession();
-    private readonly FsiSessionManager _debugged = NewSession();
+    private readonly FsiSessionManager _plain;
+    private readonly FsiSessionManager _debugged;
     private readonly FSharpDebugController _controller = new();
+
+    public EquivalenceHarness(FSharpKernelOptions? options = null)
+    {
+        _plain = NewSession(options ?? new FSharpKernelOptions());
+        _debugged = NewSession(options ?? new FSharpKernelOptions());
+    }
+
+    /// <summary>
+    /// Which of the rewriter's rules apply to the debugged side. A test turns one off to show that
+    /// the cell still ends as a plain run does without it.
+    /// </summary>
+    public FSharpCellRewriter.RewriteRules Rules { get; init; } = FSharpCellRewriter.RewriteRules.All;
 
     /// <summary>Whether the debugged side single-steps every statement. On by default.</summary>
     public bool StepEverything { get; init; } = true;
@@ -55,11 +67,10 @@ internal sealed class EquivalenceHarness : IDisposable
     /// <summary>The text each prepared cell ran as, for reading when a test fails.</summary>
     public StringBuilder Log { get; } = new();
 
-    private static FsiSessionManager NewSession()
+    private static FsiSessionManager NewSession(FSharpKernelOptions options)
     {
         // As the kernel sets up a session: the default opens, and Verso.Abstractions referenced.
         var session = new FsiSessionManager();
-        var options = new FSharpKernelOptions();
         session.Initialize(options);
         foreach (var ns in FSharpKernelOptions.DefaultOpenNamespaces)
             session.EvalSilent($"open {ns}");
@@ -90,7 +101,7 @@ internal sealed class EquivalenceHarness : IDisposable
         var plain = _plain.EvalInteraction(code, CancellationToken.None);
 
         var cellId = Guid.NewGuid();
-        var preparation = FSharpKernel.Prepare(_debugged, _controller, code, code, cellId);
+        var preparation = FSharpKernel.Prepare(_debugged, _controller, code, code, cellId, rules: Rules);
         if (preparation.Unit is null && preparation.Note is not null)
             Refused.Add($"{label}: {preparation.Problem}");
         if (preparation.Note is not null)

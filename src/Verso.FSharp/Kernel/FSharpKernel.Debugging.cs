@@ -193,9 +193,10 @@ public sealed partial class FSharpKernel
     /// <param name="processedCode">The text an ordinary run would give F# Interactive.</param>
     /// <param name="cellId">The cell.</param>
     /// <param name="change">Changes the prepared text before it is checked; for tests only.</param>
+    /// <param name="rules">Which of the rewriter's rules apply; all of them, except in tests.</param>
     internal static Preparation Prepare(
         FsiSessionManager fsi, FSharpDebugController debug, string code, string processedCode, Guid cellId,
-        Func<string, string>? change = null)
+        Func<string, string>? change = null, FSharpCellRewriter.RewriteRules? rules = null)
     {
         string? lastProblem = null;
         var accepted = false;
@@ -219,7 +220,7 @@ public sealed partial class FSharpKernel
             // did not foresee. Stopping without variables is still worth having.
             foreach (var captureVariables in new[] { true, false })
             {
-                var plan = FSharpCellRewriter.Analyze(code, parse, check, sessionValues, captureVariables);
+                var plan = FSharpCellRewriter.Analyze(code, parse, check, sessionValues, captureVariables, rules);
                 if (plan.Refusal is not null)
                 {
                     lastProblem = plan.Refusal;
