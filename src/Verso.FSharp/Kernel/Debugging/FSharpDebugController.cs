@@ -308,6 +308,11 @@ internal sealed class FSharpDebugController
             var stepping = IsSteppingTo(frame);
             if (!atBreakpoint && !stepping) return;
 
+            // Read only now that the cell is about to stop: it costs microseconds, and a stop waits
+            // for a person.
+            var stack = CaptureStack();
+            if (IsShowingValues(stack)) return;
+
             if (frame == 0) frame = Volatile.Read(ref _rootFrame);
             _mode = Running;
 
@@ -317,7 +322,7 @@ internal sealed class FSharpDebugController
             {
                 stop = new DebugStop(
                     atBreakpoint ? DebugStopReason.Breakpoint : DebugStopReason.Step,
-                    DescribeFrames(unit, probes[probe], values));
+                    DescribeFrames(unit, probes[probe], values, stack));
             }
             finally
             {
@@ -343,7 +348,48 @@ internal sealed class FSharpDebugController
         }
     }
 
-    private List<DebugFrame> DescribeFrames(FSharpDebugUnit unit, FSharpProbeInfo probe, object[] values)
+    private static StackFrame[] CaptureStack()
+    {
+        try
+        {
+            return new StackTrace(2, fNeedFileInfo: true).GetFrames();
+        }
+        catch
+        {
+            return Array.Empty<StackFrame>();
+        }
+    }
+
+    /// <summary>
+    /// Whether the code that reached a check was called by F# Interactive itself rather than by a
+    /// cell. Once a cell's code has run, F# Interactive shows each value the cell bound, and for a
+    /// type the cell defined that calls the cell's own <c>ToString</c>. That is not a line of the
+    /// cell running, and stopping there would stop after the cell's last line.
+    /// </summary>
+    /// <remarks>
+    /// A cell's code outside any function is compiled into a method named <c>main@</c>, so a stack
+    /// that reaches F# Interactive without passing through one is F# Interactive's own work. Code
+    /// on a thread the cell started has neither on its stack, and is the cell's.
+    /// </remarks>
+    private static bool IsShowingValues(StackFrame[] stack)
+    {
+        foreach (var frame in stack)
+        {
+            var method = frame.GetMethod();
+            if (method is null) continue;
+
+            var assembly = method.Module.Assembly.GetName().Name;
+            if (assembly is null) continue;
+            if (method.Name == "main@" && assembly.StartsWith("FSI-ASSEMBLY", StringComparison.Ordinal))
+                return false;
+            if (assembly == "FSharp.Compiler.Service")
+                return true;
+        }
+        return false;
+    }
+
+    private List<DebugFrame> DescribeFrames(
+        FSharpDebugUnit unit, FSharpProbeInfo probe, object[] values, StackFrame[] stack)
     {
         var name = (uint)probe.Function < (uint)unit.Functions.Length ? unit.Functions[probe.Function].Name : "";
         var frames = new List<DebugFrame>
@@ -351,7 +397,7 @@ internal sealed class FSharpDebugController
             new(name, unit.CellId, probe.Line, DescribeVariables(probe, values)),
         };
 
-        AddCallers(frames, unit, probe);
+        AddCallers(frames, unit, probe, stack);
         return frames;
     }
 
@@ -360,18 +406,8 @@ internal sealed class FSharpDebugController
     /// this kernel prepared is shown, each frame at the line the runtime reports for it. A call the
     /// runtime made as a tail call, or folded into its caller, is not on the stack to be shown.
     /// </summary>
-    private void AddCallers(List<DebugFrame> frames, FSharpDebugUnit unit, FSharpProbeInfo probe)
+    private void AddCallers(List<DebugFrame> frames, FSharpDebugUnit unit, FSharpProbeInfo probe, StackFrame[] stack)
     {
-        StackFrame[] stack;
-        try
-        {
-            stack = new StackTrace(2, fNeedFileInfo: true).GetFrames();
-        }
-        catch
-        {
-            return;
-        }
-
         var skippedOwn = false;
         foreach (var stackFrame in stack)
         {
