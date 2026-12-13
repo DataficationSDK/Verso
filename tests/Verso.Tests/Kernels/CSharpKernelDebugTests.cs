@@ -26,6 +26,8 @@ public sealed class CSharpKernelDebugTests
         Console.WriteLine($"max = {max:F3}");
         """;
 
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
+
     private CSharpKernel _kernel = null!;
 
     [TestInitialize]
@@ -139,6 +141,89 @@ public sealed class CSharpKernelDebugTests
         Assert.AreEqual(modelContext.CellId, session.Stops[0].Frames[0].CellId);
         Assert.AreEqual(4, session.Stops[0].Frames[0].Line);
         Assert.AreEqual("7", Variable(session.Stops[0], "x").Value);
+    }
+
+    [TestMethod]
+    public async Task ACellWithNoStatementOfItsOwn_StopsInAnEarlierCellsFunction_OffTheCallersThread()
+    {
+        var definingContext = new StubExecutionContext();
+        AssertNoError(await _kernel.DebugAsync(
+            "int Compute(int x)\n{\n    var y = x * 2;\n    return y;\n}", definingContext, new FakeDebugSession()));
+
+        // The stop holds whichever thread reached it until the user answers, as a real one does.
+        using var stopped = new ManualResetEventSlim();
+        using var answered = new ManualResetEventSlim();
+        var session = new FakeDebugSession().SetBreakpoints(definingContext.CellId, 3);
+        session.OnStop = _ =>
+        {
+            stopped.Set();
+            answered.Wait();
+        };
+
+        // A property initializer is not a statement the cell can stop at, so the cell runs without
+        // checks of its own. The function it calls has them.
+        Task<IReadOnlyList<CellOutput>>? run = null;
+        using var returned = new ManualResetEventSlim();
+        var caller = new Thread(() =>
+        {
+            run = _kernel.DebugAsync("int Total { get; } = Compute(1);", new StubExecutionContext(), session);
+            returned.Set();
+        }) { IsBackground = true };
+        caller.Start();
+
+        try
+        {
+            Assert.IsTrue(stopped.Wait(Patience), "The cell never stopped in the function it calls.");
+            Assert.IsTrue(returned.Wait(Patience), "The stop is holding the thread that started the run.");
+        }
+        finally
+        {
+            answered.Set();
+        }
+
+        AssertNoError(await run!.WaitAsync(Patience));
+        Assert.AreEqual(1, session.Stops.Count);
+        Assert.AreEqual(definingContext.CellId, session.Stops[0].Frames[0].CellId);
+        Assert.AreEqual(3, session.Stops[0].Frames[0].Line);
+
+        var outputs = await _kernel.ExecuteAsync("Total", new StubExecutionContext());
+        AssertNoError(outputs);
+        Assert.AreEqual("2", outputs[^1].Content);
+    }
+
+    [TestMethod]
+    public async Task ARunThatOutlivesItsKernel_LetsGoOfItsOwnLock_NotTheRestartedKernels()
+    {
+        using var stopped = new ManualResetEventSlim();
+        using var answered = new ManualResetEventSlim();
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 2);
+        session.OnStop = _ =>
+        {
+            stopped.Set();
+            answered.Wait();
+        };
+
+        var run = Task.Run(() => _kernel.DebugAsync("var a = 1;\nvar b = a + 1;\nb", context, session));
+        Assert.IsTrue(stopped.Wait(Patience));
+
+        try
+        {
+            await _kernel.DisposeAsync().AsTask().WaitAsync(Patience);
+            await _kernel.InitializeAsync();
+        }
+        finally
+        {
+            answered.Set();
+        }
+
+        // The run outlived its kernel. However it ends, letting go of what it held must not throw,
+        // nor touch the lock the restarted kernel runs its cells under.
+        await run.WaitAsync(Patience);
+
+        var outputs = await _kernel.ExecuteAsync("1 + 1", new StubExecutionContext());
+        AssertNoError(outputs);
+        Assert.AreEqual("2", outputs[^1].Content);
     }
 
     [TestMethod]

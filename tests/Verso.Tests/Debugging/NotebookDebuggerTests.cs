@@ -253,6 +253,154 @@ public sealed class NotebookDebuggerTests
     }
 
     [TestMethod]
+    public async Task RestartingTheKernel_EndsACellThatSwallowsTheCancel_AndLeavesNoStopBehind()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "csharp";
+        scaffold.RegisterKernel(new CSharpKernel());
+
+        // The cell catches whatever ends its stop and goes round again, to the same breakpoint.
+        var cell = scaffold.AddCell(source:
+            "for (var i = 0; i < 3; i++)\n{\n    try\n    {\n        var x = i;\n    }\n    catch (Exception) { }\n}");
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(cell.Id, new[] { 5 });
+
+        var running = Task.Run(() => scaffold.ExecuteCellAsync(cell.Id));
+        await WaitUntil(() => scaffold.Debugger.CurrentStop is not null);
+
+        await scaffold.RestartKernelAsync().WaitAsync(Patience);
+        await running.WaitAsync(Patience);
+
+        // Ending the one stop would leave the cell stopped at the next, holding the notebook's
+        // only stop with no kernel behind it.
+        Assert.IsNull(scaffold.Debugger.CurrentStop);
+
+        // And a cell run on the kernel that came back can stop and be seen to.
+        var next = scaffold.AddCell(source: "var a = 1;\nvar b = a + 1;\nb");
+        scaffold.Debugger.SetBreakpoints(next.Id, new[] { 2 });
+        var nextRun = Task.Run(() => scaffold.ExecuteCellAsync(next.Id));
+        await WaitUntil(() => scaffold.Debugger.CurrentStop is not null);
+        Assert.AreEqual(next.Id, scaffold.Debugger.CurrentStop!.Frames[0].CellId);
+
+        scaffold.Debugger.Resume(DebugResumeAction.Continue);
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Success, (await nextRun.WaitAsync(Patience)).Status);
+        Assert.AreEqual("2", next.Outputs[^1].Content);
+    }
+
+    [TestMethod]
+    public async Task RestartingAnotherKernel_LeavesAStoppedCellStopped()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "csharp";
+        scaffold.RegisterKernel(new CSharpKernel());
+        scaffold.RegisterKernel(new StoppingKernel(lineInCode: 1));
+        var cell = scaffold.AddCell(source: "var a = 1;\nvar b = a + 1;\nb");
+
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(cell.Id, new[] { 2 });
+
+        var running = Task.Run(() => scaffold.ExecuteCellAsync(cell.Id));
+        await WaitUntil(() => scaffold.Debugger.CurrentStop is not null);
+
+        await scaffold.RestartKernelAsync("stopping").WaitAsync(Patience);
+
+        // The C# cell's kernel was not the one restarted, so it is neither ended nor let go.
+        Assert.IsNotNull(scaffold.Debugger.CurrentStop);
+        Assert.IsFalse(running.IsCompleted);
+
+        scaffold.Debugger.Resume(DebugResumeAction.Continue);
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Success, (await running.WaitAsync(Patience)).Status);
+        Assert.AreEqual("2", cell.Outputs[^1].Content);
+    }
+
+    [TestMethod]
+    public async Task RestartingTheKernel_CancelsACellThatIsRunningOnIt()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "csharp";
+        scaffold.RegisterKernel(new CSharpKernel());
+
+        // The cell waits on a prompt nobody answers, which ends only when its run is cancelled.
+        var waiting = false;
+        scaffold.InputRequester = async (_, _, _, token) =>
+        {
+            waiting = true;
+            await Task.Delay(Timeout.Infinite, token);
+            return null;
+        };
+        var cell = scaffold.AddCell(source: "await GetInputAsync(\"wait\")");
+
+        var running = Task.Run(() => scaffold.ExecuteCellAsync(cell.Id));
+        await WaitUntil(() => waiting);
+
+        await scaffold.RestartKernelAsync().WaitAsync(Patience);
+
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Cancelled, (await running.WaitAsync(Patience)).Status);
+    }
+
+    [TestMethod]
+    public async Task ACellThatRestartsItsOwnKernel_IsNotEndedByTheRestart()
+    {
+        // A cell can restart the kernel it is running on, as the restart magic command does.
+        // That run asked for the restart and is not one of those it ends.
+        bool? cancelledAfterwards = null;
+        var kernel = new Verso.Testing.Fakes.FakeLanguageKernel("restarting", executeFunc: async (_, context) =>
+        {
+            await context.Notebook.RestartKernelAsync();
+            cancelledAfterwards = context.CancellationToken.IsCancellationRequested;
+            return Array.Empty<CellOutput>();
+        });
+
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = kernel.LanguageId;
+        scaffold.RegisterKernel(kernel);
+        var cell = scaffold.AddCell(source: "restart");
+
+        var result = await scaffold.ExecuteCellAsync(cell.Id).WaitAsync(Patience);
+
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Success, result.Status);
+        Assert.AreEqual(false, cancelledAfterwards);
+    }
+
+    [TestMethod]
+    public async Task RestartingTheKernel_EndsAStoppedCell_WithoutRunningTheRestOfIt()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"verso-restart-{Guid.NewGuid():N}.txt");
+        try
+        {
+            await using var scaffold = new Verso.Scaffold();
+            scaffold.DefaultKernelId = "csharp";
+            scaffold.RegisterKernel(new CSharpKernel());
+            var cell = scaffold.AddCell(source: $"var a = 1;\nSystem.IO.File.WriteAllText(@\"{path}\", \"ran\");");
+
+            scaffold.Debugger.Enabled = true;
+            scaffold.Debugger.SetBreakpoints(cell.Id, new[] { 2 });
+
+            var running = Task.Run(() => scaffold.ExecuteCellAsync(cell.Id));
+            await WaitUntil(() => scaffold.Debugger.CurrentStop is not null);
+
+            await scaffold.RestartKernelAsync().WaitAsync(Patience);
+            var result = await running.WaitAsync(Patience);
+
+            Assert.IsFalse(File.Exists(path), "The line below the stop ran.");
+            Assert.AreEqual(ExecutionResult.ExecutionStatus.Cancelled, result.Status);
+            Assert.IsFalse(cell.Outputs.Any(o => o.IsError), cell.Outputs.FirstOrDefault(o => o.IsError)?.Content);
+            Assert.IsNull(scaffold.Debugger.CurrentStop);
+
+            // And the kernel that came back runs cells.
+            var next = scaffold.AddCell(source: "1 + 1");
+            Assert.AreEqual(
+                ExecutionResult.ExecutionStatus.Success,
+                (await scaffold.ExecuteCellAsync(next.Id).WaitAsync(Patience)).Status);
+            Assert.AreEqual("2", next.Outputs[^1].Content);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [TestMethod]
     public async Task WhatACSharpCellPrinted_IsInItsOutputWhileItIsStopped_AndOnceAtTheEnd()
     {
         await using var scaffold = new Verso.Scaffold();
