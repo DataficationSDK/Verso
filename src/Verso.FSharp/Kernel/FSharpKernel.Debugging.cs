@@ -76,8 +76,16 @@ public sealed partial class FSharpKernel
             result = await Task.Run(
                 () =>
                 {
-                    using (debug.RecordAssemblies(unit))
-                        return fsi.EvalInteraction(prepared.Text!, ct, context, console.Out, console.Error);
+                    debug.EnterRunThread();
+                    try
+                    {
+                        using (debug.RecordAssemblies(unit))
+                            return fsi.EvalInteraction(prepared.Text!, ct, context, console.Out, console.Error);
+                    }
+                    finally
+                    {
+                        debug.LeaveRunThread();
+                    }
                 },
                 ct).ConfigureAwait(false);
         }
@@ -146,8 +154,19 @@ public sealed partial class FSharpKernel
         try
         {
             result = await Task.Run(
-                () => fsi.EvalInteraction(processedCode, ct, context, console.Out, console.Error), ct)
-                .ConfigureAwait(false);
+                () =>
+                {
+                    debug.EnterRunThread();
+                    try
+                    {
+                        return fsi.EvalInteraction(processedCode, ct, context, console.Out, console.Error);
+                    }
+                    finally
+                    {
+                        debug.LeaveRunThread();
+                    }
+                },
+                ct).ConfigureAwait(false);
         }
         catch when (ct.IsCancellationRequested)
         {
@@ -343,7 +362,7 @@ public sealed partial class FSharpKernel
                 if (_closed) return;
 
                 // Text is only ever added, so the same length is the same text.
-                var text = _writer.ReadWhileRunning();
+                var text = _writer.ReadAtAStop();
                 if (text.Length == _shownLength) return;
 
                 try

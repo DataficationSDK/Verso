@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 
 namespace Verso.FSharp.Kernel.Debugging;
@@ -37,7 +38,8 @@ public static class FSharpCellProbes
     // a function returns. That is what lets a tail call stay a tail call.
     private static long _nextFrame;
 
-    private static string? _acknowledged;
+    // Two kernels can each be waiting on a token of their own at the same moment.
+    private static readonly ConcurrentDictionary<string, bool> Acknowledged = new();
 
     /// <summary>
     /// Whether any debugged run is in progress. The cell asks this before anything else, so code
@@ -78,9 +80,9 @@ public static class FSharpCellProbes
     /// that loads the kernel in a context of its own can leave F# Interactive with a second copy,
     /// whose checks would never reach this kernel.
     /// </summary>
-    public static void Acknowledge(string token) => Volatile.Write(ref _acknowledged, token);
+    public static void Acknowledge(string token) => Acknowledged[token] = true;
 
-    internal static bool WasAcknowledged(string token) => Volatile.Read(ref _acknowledged) == token;
+    internal static bool WasAcknowledged(string token) => Acknowledged.TryRemove(token, out _);
 
     internal static long NextFrame() => Interlocked.Increment(ref _nextFrame);
 

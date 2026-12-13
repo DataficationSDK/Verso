@@ -632,6 +632,112 @@ public sealed class FSharpKernelDebugTests
     }
 
     [TestMethod]
+    public async Task CancellingACell_ThrowsNothingIntoCodeAnotherThreadIsRunning()
+    {
+        var defining = new StubExecutionContext();
+        AssertNoError(await _kernel.DebugAsync(
+            "let work x =\n    let y = x + 1\n    y", defining, new FakeDebugSession()));
+
+        var id = Guid.NewGuid().ToString("N");
+        var stopKey = "stop-" + id;
+        var failedKey = "failed-" + id;
+        var startedKey = "started-" + id;
+        var doneKey = "done-" + id;
+
+        // A thread an earlier cell left running, calling a function that was compiled with checks.
+        // Nothing catches what is thrown on a thread like this one, and the process ends when
+        // something is. Here it is caught, so the test can say what it was.
+        AssertNoError(await _kernel.ExecuteAsync(
+            Cell(
+                "let loop () =",
+                "    try",
+                "        try",
+                "            while isNull (System.AppDomain.CurrentDomain.GetData \"" + stopKey + "\") do",
+                "                work 1 |> ignore",
+                "        with ex -> System.AppDomain.CurrentDomain.SetData(\"" + failedKey + "\", ex)",
+                "    finally",
+                "        System.AppDomain.CurrentDomain.SetData(\"" + doneKey + "\", box true)",
+                "let worker = System.Threading.Thread(System.Threading.ThreadStart loop)",
+                "worker.IsBackground <- true",
+                "worker.Start()"),
+            new StubExecutionContext()));
+
+        using var cts = new CancellationTokenSource();
+        var context = new StubExecutionContext { CancellationToken = cts.Token };
+
+        // The cell is cancelled while it is inside a library call, where nothing can end it. Until
+        // it comes back, the run is cancelled and still open, and the other thread keeps calling.
+        var run = _kernel.DebugAsync(
+            Cell(
+                "System.AppDomain.CurrentDomain.SetData(\"" + startedKey + "\", box true)",
+                "System.Threading.Thread.Sleep 1500",
+                "1 + 1"),
+            context, new FakeDebugSession());
+
+        try
+        {
+            await WaitUntil(() => AppDomain.CurrentDomain.GetData(startedKey) is not null);
+            cts.Cancel();
+            await Assert.ThrowsExceptionAsync<OperationCanceledException>(() => run.WaitAsync(Patience));
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.SetData(stopKey, true);
+        }
+
+        await WaitUntil(() => AppDomain.CurrentDomain.GetData(doneKey) is not null);
+        Assert.IsNull(
+            AppDomain.CurrentDomain.GetData(failedKey),
+            "Cancelling the cell threw into a thread that was not running it.");
+    }
+
+    [TestMethod]
+    public async Task AStop_DoesNotWaitForAWriteThatIsWaitingForTheStop()
+    {
+        var thing = new StubExecutionContext();
+        AssertNoError(await _kernel.DebugAsync(
+            Cell(
+                "type Thing() =",
+                "    override _.ToString() =",
+                "        let text = \"thing\"",
+                "        text"),
+            thing, new FakeDebugSession()));
+
+        // One thread writes a value whose ToString stops, which it reaches with the console held.
+        // The cell's own thread stops in a loop meanwhile, and each stop reads the console.
+        var context = new StubExecutionContext();
+        var writerStopped = "writer-stopped-" + Guid.NewGuid().ToString("N");
+        var session = new FakeDebugSession()
+            .SetBreakpoints(thing.CellId, 4)
+            .SetBreakpoints(context.CellId, 11);
+        session.OnStop = stop =>
+        {
+            if (stop.Frames[0].CellId == thing.CellId)
+                AppDomain.CurrentDomain.SetData(writerStopped, true);
+        };
+
+        var run = _kernel.DebugAsync(
+            Cell(
+                "let writing = ref true",
+                "let write () =",
+                "    while writing.Value do",
+                "        System.Console.Out.WriteLine(box (Thing()))",
+                "let writer = System.Threading.Thread(System.Threading.ThreadStart write)",
+                "writer.IsBackground <- true",
+                "writer.Start()",
+                "while isNull (System.AppDomain.CurrentDomain.GetData \"" + writerStopped + "\") do",
+                "    System.Threading.Thread.Sleep 1",
+                "for round in 1 .. 10 do",
+                "    System.Threading.Thread.Sleep 5",
+                "writing.Value <- false",
+                "writer.Join()"),
+            context, session);
+
+        AssertNoError(await run.WaitAsync(Patience));
+        Assert.AreEqual(10, session.Stops.Count(s => s.Frames[0].CellId == context.CellId));
+    }
+
+    [TestMethod]
     public async Task CancellingARunningCell_WithDebuggingOff_LetsItRunOn_AsBefore()
     {
         // What an ordinary run does, so the guide can say what debugging adds: F# Interactive does
