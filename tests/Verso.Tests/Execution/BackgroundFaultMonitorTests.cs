@@ -49,6 +49,11 @@ public sealed class BackgroundFaultMonitorTests
         Assert.IsFalse(BackgroundFaultMonitor.IsFrontEndPlumbing(ThrownFrom("System.Net.Http", "HttpClient", "Send")));
         Assert.IsFalse(BackgroundFaultMonitor.IsFrontEndPlumbing(ThrownFrom("Microsoft.AspNetCore.Routing", "Router", "Match")));
 
+        // The client half of the same libraries, which a cell can use to open a connection of its
+        // own: a failure there on work the cell did not wait for is the cell's.
+        Assert.IsFalse(BackgroundFaultMonitor.IsFrontEndPlumbing(ThrownFrom("Microsoft.AspNetCore.SignalR.Client", "HubConnection", "StartAsync")));
+        Assert.IsFalse(BackgroundFaultMonitor.IsFrontEndPlumbing(ThrownFrom("Microsoft.AspNetCore.Http.Connections.Client.Internal", "WebSocketsTransport", "StartAsync")));
+
         // A name that only starts the same way is somebody else's.
         Assert.IsFalse(BackgroundFaultMonitor.IsFrontEndPlumbing(ThrownFrom("Microsoft.JSInteropHelpers", "Bridge", "Call")));
 

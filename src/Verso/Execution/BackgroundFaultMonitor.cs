@@ -188,6 +188,14 @@ public static class BackgroundFaultMonitor
         "Microsoft.JSInterop",
     };
 
+    // The client halves of the same libraries are not the front end. A cell can open a connection
+    // of its own with them, and a failure on one it did not wait for is the cell's to hear about.
+    private static readonly string[] ClientLibraries =
+    {
+        "Microsoft.AspNetCore.SignalR.Client",
+        "Microsoft.AspNetCore.Http.Connections.Client",
+    };
+
     // What may appear beneath such a fault without making it anybody else's: the rest of the web
     // framework and the runtime's own task machinery.
     private static readonly string[] FrameworkOnly =
@@ -252,6 +260,9 @@ public static class BackgroundFaultMonitor
                 return false;
 
             if (!IsWithin(home, i == 0 ? FrontEndTransport : FrameworkOnly))
+                return false;
+
+            if (IsWithin(home, ClientLibraries))
                 return false;
         }
 
