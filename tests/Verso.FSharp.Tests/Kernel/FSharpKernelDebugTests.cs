@@ -90,6 +90,24 @@ public sealed class FSharpKernelDebugTests
     }
 
     [TestMethod]
+    public async Task Variables_IncludeValuesFromEarlierCellsTheCellMentions_AndNotTheKernelsHelpers()
+    {
+        await _kernel.ExecuteAsync("let answer = 42\nlet unused = 1\nlet nothing : int option = None", new StubExecutionContext());
+
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 3);
+
+        AssertNoError(await _kernel.DebugAsync(
+            "Variables.Set(\"shared\", 1)\nlet doubled = answer * 2\nlet found = nothing.IsNone\ndoubled",
+            context, session));
+
+        var names = session.Stops.Single().Frames[0].Variables.Select(v => v.Name).ToArray();
+        CollectionAssert.AreEqual(new[] { "doubled", "answer", "nothing" }, names);
+        Assert.AreEqual("None", Variable(session.Stops[0], "nothing").Value);
+        Assert.AreEqual("int option", Variable(session.Stops[0], "nothing").TypeName);
+    }
+
+    [TestMethod]
     public async Task Stepping_GoesIntoOverAndOutOfAFunctionTheCellCalls()
     {
         await _kernel.ExecuteAsync("let factor = 0.45\nlet offset = 20.0", new StubExecutionContext());
@@ -546,6 +564,94 @@ public sealed class FSharpKernelDebugTests
     }
 
     [TestMethod]
+    public async Task SteppingOverTheLastLineOfAFunction_ReturnsToTheCaller_PastASecondCallOnTheSameLine()
+    {
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession(DebugResumeAction.StepOver, DebugResumeAction.Continue)
+            .SetBreakpoints(context.CellId, 3);
+        session.OnStop = _ => session.SetBreakpoints(context.CellId);
+
+        var outputs = await _kernel.DebugAsync(
+            Cell(
+                "let first x =",
+                "    let r = x + 1",
+                "    r",
+                "let second x =",
+                "    let s = x * 2",
+                "    s",
+                "let total = first 1 + second 2",
+                "total"),
+            context, session);
+
+        AssertNoError(outputs);
+        Assert.AreEqual("6", outputs[^1].Content);
+
+        // `second` is entered after `first` returns, so it is a newer call than the one stepped
+        // over and is passed: the step lands on the caller's next line.
+        CollectionAssert.AreEqual(new[] { 3, 8 }, session.Stops.Select(s => s.Frames[0].Line).ToArray());
+    }
+
+    [TestMethod]
+    public async Task ABreakpointInsideAProperty_TakesTheNextStatementBelow()
+    {
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 3);
+
+        var outputs = await _kernel.DebugAsync(
+            Cell(
+                "type Box(v: int) =",
+                "    member _.Doubled =",
+                "        v * 2",
+                "let b = Box(4)",
+                "b.Doubled"),
+            context, session);
+
+        AssertNoError(outputs);
+        Assert.AreEqual("8", outputs[^1].Content);
+        Assert.AreEqual(1, session.Stops.Count);
+        Assert.AreEqual(4, session.Stops[0].Frames[0].Line);
+    }
+
+    [TestMethod]
+    public async Task CancellingARunningCell_EndsItAtItsNextLine_WhileDebugging()
+    {
+        using var cts = new CancellationTokenSource();
+        var context = new StubExecutionContext { CancellationToken = cts.Token };
+
+        // Never stops and never ends by itself.
+        var run = _kernel.DebugAsync(
+            "let mutable spins = 0L\nwhile true do\n    spins <- spins + 1L",
+            context, new FakeDebugSession());
+
+        await Task.Delay(300);
+        Assert.IsFalse(run.IsCompleted);
+        cts.Cancel();
+
+        await Assert.ThrowsExceptionAsync<OperationCanceledException>(() => run.WaitAsync(Patience));
+        Assert.IsFalse(FSharpCellProbes.Armed);
+    }
+
+    [TestMethod]
+    public async Task CancellingARunningCell_WithDebuggingOff_LetsItRunOn_AsBefore()
+    {
+        // What an ordinary run does, so the guide can say what debugging adds: F# Interactive does
+        // not stop a cell's code part way through.
+        using var cts = new CancellationTokenSource();
+        var context = new StubExecutionContext { CancellationToken = cts.Token };
+
+        var started = DateTime.UtcNow;
+        var run = _kernel.ExecuteAsync(
+            "let until = System.DateTime.UtcNow.AddMilliseconds 1500.0\nlet mutable spins = 0L\nwhile System.DateTime.UtcNow < until do\n    spins <- spins + 1L\nspins > 0L",
+            context);
+        await Task.Delay(200);
+        cts.Cancel();
+
+        var outputs = await run.WaitAsync(Patience);
+        Assert.IsTrue(DateTime.UtcNow - started >= TimeSpan.FromMilliseconds(1400), "The loop ran to its end.");
+        Assert.AreEqual("True", outputs[^1].Content);
+    }
+
+    [TestMethod]
     public async Task RestartingTheKernelWhileStopped_EndsTheCell_AndTheNewKernelRuns()
     {
         await using var scaffold = new Verso.Scaffold();
@@ -580,6 +686,28 @@ public sealed class FSharpKernelDebugTests
         scaffold.Debugger.Resume(DebugResumeAction.Continue);
         Assert.AreEqual(ExecutionResult.ExecutionStatus.Success, (await nextRun.WaitAsync(Patience)).Status);
         Assert.AreEqual("2", next.Outputs[^1].Content);
+    }
+
+    [TestMethod]
+    public async Task TurningDebuggingOffWhileStopped_LetsTheCellRunToItsEnd()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "fsharp";
+        scaffold.RegisterKernel(_kernel);
+
+        var cell = scaffold.AddCell(source: "let mutable n = 0\nfor i in 1 .. 3 do\n    n <- n + i\nn");
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(cell.Id, new[] { 3 });
+
+        var running = Task.Run(() => scaffold.ExecuteCellAsync(cell.Id));
+        await WaitUntil(() => scaffold.Debugger.CurrentStop is not null);
+
+        scaffold.Debugger.Enabled = false;
+        var result = await running.WaitAsync(Patience);
+
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Success, result.Status);
+        Assert.AreEqual("6", cell.Outputs[^1].Content, "The loop ran on past the breakpoint it would have stopped at twice more.");
+        Assert.IsNull(scaffold.Debugger.CurrentStop);
     }
 
     [TestMethod]

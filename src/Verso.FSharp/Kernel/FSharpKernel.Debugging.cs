@@ -190,7 +190,8 @@ public sealed partial class FSharpKernel
                 return Preparation.Nothing;
 
             accepted = true;
-            var sessionValues = fsi.GetBoundValueNames();
+            // The kernel's own helpers, such as the variable store, are not values from earlier cells.
+            var sessionValues = fsi.GetBoundValueNames().Where(name => !VariableBridge.IsInjectedName(name)).ToList();
 
             // Reading a variable to show it can be what breaks the build, in a corner the analysis
             // did not foresee. Stopping without variables is still worth having.

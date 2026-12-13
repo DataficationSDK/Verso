@@ -55,6 +55,7 @@ internal sealed class FSharpCellRewriter
 
     private static readonly Regex LineDirective = new(@"^[ \t]*#[ \t]*(line[ \t]+)?\d", RegexOptions.Multiline);
     private static readonly Regex PlainName = new(@"^[A-Za-z_][A-Za-z0-9_']*$");
+    private static readonly Regex Int32Abbreviation = new(@"\bint32\b");
     private static readonly HashSet<string> AllowedHashDirectives = new(StringComparer.Ordinal) { "nowarn", "warnon", "time" };
     private static readonly HashSet<string> WarnsOnUse = new(StringComparer.Ordinal)
     {
@@ -341,7 +342,9 @@ internal sealed class FSharpCellRewriter
     {
         try
         {
-            return value.FullType.Format(use.DisplayContext);
+            // A range loop's variable comes back as `int32`, the abbreviation the range operator
+            // resolves through. It is the type F# code writes as `int`.
+            return Int32Abbreviation.Replace(value.FullType.Format(use.DisplayContext), "int");
         }
         catch
         {

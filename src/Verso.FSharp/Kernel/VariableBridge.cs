@@ -18,6 +18,12 @@ internal sealed class VariableBridge
         "it"
     };
 
+    /// <summary>
+    /// Whether a name in the session is one the bridge put there for the kernel's own use rather
+    /// than a value a cell produced.
+    /// </summary>
+    internal static bool IsInjectedName(string name) => InjectedNames.Contains(name);
+
     private FSharpKernelOptions _options;
     private HashSet<string> _previousBoundNames = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, object>? _preExecutionSnapshot;
