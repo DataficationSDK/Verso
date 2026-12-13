@@ -938,7 +938,10 @@ public sealed class FSharpKernelDebugTests
         Assert.AreEqual(1, session.Stops.Count);
         StringAssert.StartsWith(Variable(session.Stops[0], "pending").Value, "{");
         StringAssert.StartsWith(Variable(session.Stops[0], "filtered").Value, "{");
-        Assert.AreEqual("reading\n", outputs.First(o => o.MimeType == "text/plain" && !o.IsError).Content);
+        // Once, with the line ending of the machine the cell ran on.
+        Assert.AreEqual(
+            "reading" + Environment.NewLine,
+            outputs.First(o => o.MimeType == "text/plain" && !o.IsError).Content);
     }
 
     [TestMethod]
