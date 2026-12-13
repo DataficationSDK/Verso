@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Verso.Blazor.Shared.Tests;
 
 /// <summary>
@@ -66,6 +68,57 @@ public sealed class CellDebugTests : BunitTestContext
         Assert.IsFalse(editor.DebugGutter);
         Assert.AreEqual(0, editor.Breakpoints.Count);
         Assert.IsNull(editor.StoppedLine);
+    }
+
+    [TestMethod]
+    public void DebuggingOff_PassesTheCellsBreakpoints_WithoutTheGutterOrAStop()
+    {
+        // The editor keeps them out of sight and moves them with any edit, so they are on their
+        // own code again when debugging comes back on.
+        var cell = CodeCell();
+        _service.DebugState = new DebugSnapshot(
+            false,
+            new Dictionary<Guid, IReadOnlyList<int>> { [cell.Id] = new[] { 2 }, [Guid.NewGuid()] = new[] { 1 } },
+            null);
+
+        var editor = Editor(RenderCell(cell));
+
+        Assert.IsFalse(editor.DebugGutter);
+        CollectionAssert.AreEqual(new[] { 2 }, editor.Breakpoints.ToArray());
+        Assert.IsNull(editor.StoppedLine);
+        Assert.AreEqual(0, editor.CallerLines.Count);
+    }
+
+    [TestMethod]
+    public void DebuggingOff_LanguageWithoutSupport_PassesNoBreakpoints()
+    {
+        var cell = CodeCell("fsharp");
+        _service.DebugState = new DebugSnapshot(
+            false, new Dictionary<Guid, IReadOnlyList<int>> { [cell.Id] = new[] { 2 } }, null);
+
+        Assert.AreEqual(0, Editor(RenderCell(cell)).Breakpoints.Count);
+    }
+
+    [TestMethod]
+    public void DebuggingOff_AnEditorOpenedLater_IsCreatedWithTheCellsBreakpoints()
+    {
+        // A collapsed cell has no editor. The one it is given when it is opened has to start
+        // with the breakpoints, out of sight, so that edits in it move them.
+        var cell = CodeCell();
+        cell.Metadata[CellViewStateMetadata.InputCollapsedKey] = true;
+        _service.DebugState = new DebugSnapshot(
+            false, new Dictionary<Guid, IReadOnlyList<int>> { [cell.Id] = new[] { 2 } }, null);
+        var cut = RenderCell(cell);
+        Assert.AreEqual(0, cut.FindComponents<MonacoEditor>().Count);
+
+        cell.Metadata[CellViewStateMetadata.InputCollapsedKey] = false;
+        cut.Render();
+
+        var create = TestContext!.JSInterop.Invocations.Single(i => i.Identifier == "versoMonaco.create");
+        var debug = JsonDocument.Parse(JsonSerializer.Serialize(create.Arguments[1])).RootElement.GetProperty("debug");
+        Assert.IsFalse(debug.GetProperty("enabled").GetBoolean());
+        CollectionAssert.AreEqual(new[] { 2 },
+            debug.GetProperty("breakpoints").EnumerateArray().Select(e => e.GetInt32()).ToArray());
     }
 
     [TestMethod]

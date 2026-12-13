@@ -14,7 +14,7 @@ Debugging is a mode of the notebook rather than of one run. Leave it on and ever
 
 Click in the margin beside a line number. A red dot marks the line, and the cell will stop just before that line runs. Click the dot again to remove it. With the cursor on a line, **F9** does the same from the keyboard.
 
-A breakpoint belongs to its code, not to a line number. Type a new line above one and it moves down with the statement it was set on.
+A breakpoint belongs to its code, not to a line number. Type a new line above one and it moves down with the statement it was set on, and undoing an edit puts the breakpoints back where they were before it. The same goes while debugging is off: the breakpoints are hidden rather than forgotten, and they follow your edits until you turn debugging back on. When the whole of a cell's text is replaced at once, as when you paste over all of it, nothing says where each statement went, so its breakpoints stay on the same line numbers.
 
 The Debug panel lists every breakpoint in the notebook, in the order the cells appear. Click one to go to its cell, or remove it from there.
 
