@@ -73,6 +73,8 @@ An F# cell is prepared for stopping the way a C# cell is: when you run it with d
 - each arm of a `match` or `function`, each branch of an `if`, `elif` or `else`, and the bodies of loops and of `try`, `with` and `finally`
 - the bodies of `task`, `backgroundTask`, `async` and `seq` written on lines of their own, and list or array comprehensions that start with a loop
 
+A value F# makes generic, such as `let empty =` followed by `[]` on the next line, stops before its `let` but not inside its right-hand side: a check there would stop F# making the value generic, and a later cell that used it at another type would no longer compile.
+
 **What an F# cell runs past without stopping:**
 
 | What | What you see |
@@ -83,11 +85,16 @@ An F# cell is prepared for stopping the way a C# cell is: when you run it with d
 | Constructors, properties, class `let` and `do` bindings, interface implementations, and object expressions | No stops inside them. A breakpoint there stops at the next statement below, as on a blank line. |
 | A lambda or a computation expression written on one line, and an arm or branch whose body shares its line with more code | No stop of its own; a step passes over it. |
 | `query` and other computation expressions from libraries or your own builders | No stops inside their bodies. |
-| A cell using `;;`, `#if`, or line directives of its own | A line in its output saying it could not be prepared. It runs normally. |
+| A cell using `;;`, `#if`, line directives of its own, or any directive other than `#nowarn` (such as `#time`) | A line in its output saying it could not be prepared. It runs normally. |
+| A cell that calls a method taking its argument as a quotation or a LINQ expression tree, such as `AsQueryable().Where(fun x -> ...)` | A line in its output saying it could not be prepared. It runs normally. |
 | A cell that cannot be prepared for some other reason | A line in its output saying so. It runs normally. |
 | A cell whose variables cannot be read at a stop | A line in its output saying so. It still stops, with the Variables list empty. |
 
-**Variables.** At a stop you see the parameters and the values declared so far in the function you are in, the names bound by the pattern of a `match` arm or a loop, the self identifier of a method (other than a struct's), and the values from earlier cells that the declaration around the stop uses. A name shadowed by a later binding shows the one the code would read. Functions, `byref` values and spans, values marked obsolete, and a `let mutable` declared outside the lambda, `async` or `seq` body you are stopped in are left out, because F# does not allow those to be read there. Types are shown as F# writes them, such as `int list` or `'T`, and `None` and `()` are shown as such.
+**Variables.** At a stop you see the parameters and the values declared so far in the function you are in, the names bound by the pattern of a `match` arm or a loop, the self identifier of a method (other than a struct's), and the values from earlier cells that the declaration around the stop uses. A name shadowed by a later binding shows the one the code would read. Functions, `byref` values and spans, values marked obsolete, and a `let mutable` declared outside the lambda, `async` or `seq` body you are stopped in are left out, because F# does not allow those to be read there. A value declared by a `let rec` group is not shown inside the group's own bodies, where it may not be ready yet, and a name that an `open` later in the cell gives another meaning is left out where it means something else. Types are shown as F# writes them, such as `int list` or `'T`, and `None` and `()` are shown as such.
+
+A stop shows at most 96 variables, those declared nearest the stop first. In a cell with a great many statements each stop shows fewer, so that preparing and running the cell stays quick.
+
+A value is shown by calling its `ToString` (or, for a .NET collection, by reading its `Count`), so a value whose `ToString` does something does it at every stop it is shown at. What an F# list, array, map, set, record, union or tuple holds is shown without running anything of its items: an item that would need its own `ToString` is shown by its type name.
 
 **The call stack** shows the functions that led to the stop, each at its own line, in the cells that were run with debugging on. Two things are missing from it: a call F# made as a tail call, whose caller is no longer on the stack, and anything before an `await` in a `task` or `async` body, because the code after the await is carried on by a different thread with nothing of the cell beneath it.
 
