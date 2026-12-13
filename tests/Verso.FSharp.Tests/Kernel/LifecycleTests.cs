@@ -107,6 +107,58 @@ public class LifecycleTests
     }
 
     [TestMethod]
+    public async Task ARunThatOutlivesItsKernel_LetsGoOfItsOwnLock_NotTheRestartedKernels()
+    {
+        var started = "verso.test.started." + Guid.NewGuid().ToString("N");
+        var release = "verso.test.release." + Guid.NewGuid().ToString("N");
+        var patience = TimeSpan.FromSeconds(30);
+
+        var kernel = new FSharpKernel();
+        await kernel.InitializeAsync();
+        try
+        {
+            // An F# cell cannot be interrupted, so one that is still running when its kernel is
+            // restarted runs on. This one says when it has started and waits to be let go.
+            var code =
+                $"System.AppDomain.CurrentDomain.SetData(\"{started}\", box true)\n" +
+                $"while isNull (System.AppDomain.CurrentDomain.GetData(\"{release}\")) do\n" +
+                "    System.Threading.Thread.Sleep 10";
+            var run = Task.Run(() => kernel.ExecuteAsync(code, new StubExecutionContext()));
+
+            var deadline = DateTime.UtcNow + patience;
+            while (AppDomain.CurrentDomain.GetData(started) is null)
+            {
+                Assert.IsTrue(DateTime.UtcNow < deadline, "The cell never started.");
+                await Task.Delay(20);
+            }
+
+            try
+            {
+                await kernel.DisposeAsync().AsTask().WaitAsync(patience);
+                await kernel.InitializeAsync();
+            }
+            finally
+            {
+                AppDomain.CurrentDomain.SetData(release, true);
+            }
+
+            // The run outlived its kernel. However it ends, letting go of what it held must not
+            // throw, nor touch the lock the restarted kernel runs its cells under.
+            await run.WaitAsync(patience);
+
+            var outputs = await kernel.ExecuteAsync("1 + 1", new StubExecutionContext());
+            Assert.IsFalse(outputs.Any(o => o.IsError), string.Join("; ", outputs.Select(o => o.Content)));
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.SetData(release, true);
+            await kernel.DisposeAsync();
+            AppDomain.CurrentDomain.SetData(started, null);
+            AppDomain.CurrentDomain.SetData(release, null);
+        }
+    }
+
+    [TestMethod]
     public async Task DoubleInit_IsIdempotent()
     {
         var kernel = new FSharpKernel();

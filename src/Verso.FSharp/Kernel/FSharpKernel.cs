@@ -194,7 +194,10 @@ public sealed class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanti
         if (string.IsNullOrWhiteSpace(code))
             return Array.Empty<CellOutput>();
 
-        await _executionLock.WaitAsync(context.CancellationToken).ConfigureAwait(false);
+        // Held in a local, so that a run still going when its kernel is restarted lets go of the
+        // lock it took and not the one the restarted kernel runs its cells under.
+        var executionLock = _executionLock;
+        await executionLock.WaitAsync(context.CancellationToken).ConfigureAwait(false);
         try
         {
             // Inject variables on first execution
@@ -421,7 +424,7 @@ public sealed class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanti
         }
         finally
         {
-            _executionLock.Release();
+            executionLock.Release();
         }
     }
 
@@ -659,7 +662,12 @@ public sealed class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanti
         _scriptDirectiveProcessor = null;
         _variablesInjected = false;
         _parametersInjected = false;
-        _executionLock.Dispose();
+
+        // A cell that is still running holds the lock and will let go of it when it ends. Disposing
+        // it underneath that cell would make letting go throw, so it is only disposed when free.
+        var executionLock = _executionLock;
+        if (executionLock.Wait(0))
+            executionLock.Dispose();
 
         return ValueTask.CompletedTask;
     }
