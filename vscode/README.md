@@ -105,6 +105,12 @@ Click **Compare** in the notebook toolbar, use the diff icon in the editor title
 
 The view shows added, removed, edited, and moved cells with side-by-side source comparison, and when a cell's outputs changed, the old and new rendered outputs appear next to each other. Unsaved edits are included by design, the comparison is read-only, and git baselines use VS Code's built-in git support.
 
+## Debugging Cells
+
+Open the **Debug** panel from the panel toggles at the right of the notebook toolbar and press **Turn on debugging**. C# and Python cells gain a breakpoint margin: click beside a line number, or press **F9**, and the next run of that cell stops just before the line. The panel shows the call stack and the variables in scope, and from there you continue, step over a line, step into a function defined in another cell, or step out again.
+
+Nothing attaches to the process and no debugger extension is needed, because each kernel pauses its own cell. Debugging is a mode of the notebook: with it off, cells run exactly as they did before, and breakpoints stay with their code as you edit until you turn it back on.
+
 ## SQL Database Support
 
 Connect to any ADO.NET-compatible database (SQL Server, PostgreSQL, MySQL, SQLite) and run queries directly in your notebook. Results render as paginated tables with column type tooltips. Share variables between SQL and C# cells, inspect schema, and scaffold EF Core `DbContext` classes at runtime.

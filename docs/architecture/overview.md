@@ -74,7 +74,7 @@ The interfaces are:
 | `INotebookPostProcessor` | Transform notebooks after load or before save |
 | `ICellPropertyProvider` | Contribute configurable property sections to the cell properties panel |
 
-Two further interfaces are supplemental: they are implemented alongside a primary capability rather than on their own. `ICellInteractionHandler` receives interactions from rendered cell content back in extension code, and `IExtensionSettings` exposes configurable settings in the UI.
+Four further interfaces are supplemental: they are implemented alongside a primary capability rather than on their own. `ICellInteractionHandler` receives interactions from rendered cell content back in extension code, and `IExtensionSettings` exposes configurable settings in the UI. Two belong beside a kernel: `ISemanticTokenProvider` classifies the symbols in a cell so the editor can color them by what they are, and `IDebuggableKernel` lets a running cell be stopped at a breakpoint and stepped through.
 
 Context interfaces (`IVersoContext`, `IExecutionContext`, `ICellRenderContext`, `IMagicCommandContext`) provide extensions with access to shared services without coupling them to engine internals. See the [extension-host](extension-host.md) document for details on how extensions are discovered and loaded.
 
