@@ -30,7 +30,7 @@ public sealed class RepositoryCellsTests
             using var harness = new EquivalenceHarness();
             harness.RunAll(name, cells);
             cellCount += cells.Count;
-            prepared += harness.Prepared;
+            prepared += harness.Prepared.Count;
             stops += harness.Stops.Count;
 
             report.AddRange(harness.Differences);

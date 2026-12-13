@@ -53,10 +53,20 @@ internal sealed class FSharpCellRewriter
     // statement.
     private const int MaxCapturedPerStatement = 96;
 
+    // Across the whole cell, for the same reason: a cell of many statements and many values would
+    // otherwise be written out at a size that grows with the square of its length.
+    internal const int MaxCapturedPerCell = 1000;
+
+    private static readonly Regex InteractionModule = new(@"^FSI_\d+$");
+
     private static readonly Regex LineDirective = new(@"^[ \t]*#[ \t]*(line[ \t]+)?\d", RegexOptions.Multiline);
     private static readonly Regex PlainName = new(@"^[A-Za-z_][A-Za-z0-9_']*$");
     private static readonly Regex Int32Abbreviation = new(@"\bint32\b");
-    private static readonly HashSet<string> AllowedHashDirectives = new(StringComparer.Ordinal) { "nowarn", "warnon", "time" };
+    // F# Interactive runs the declarations either side of a directive as separate groups, each
+    // compiled and run before the next is compiled. A prepared cell that is one group stays one, and
+    // only then does a compile error in it mean that nothing of it has run. #nowarn is the one
+    // directive known not to split a cell.
+    private static readonly HashSet<string> AllowedHashDirectives = new(StringComparer.Ordinal) { "nowarn" };
     private static readonly HashSet<string> WarnsOnUse = new(StringComparer.Ordinal)
     {
         "ObsoleteAttribute", "ExperimentalAttribute", "CompilerMessageAttribute",
@@ -161,8 +171,9 @@ internal sealed class FSharpCellRewriter
         if (nested is not null)
             return nested;
 
-        // A method can ask for its argument as a quotation, which turns the code written in the
-        // call into data the method reads. A check written into that code would change the data.
+        // A method can ask for its argument as a quotation, or as a LINQ expression tree, which
+        // turns the code written in the call into data the method reads. A check written into that
+        // code would change the data. The symbol of a call is the overload it resolved to.
         foreach (var use in check.GetAllUsesOfAllSymbolsInFile(FSharpOption<CancellationToken>.None))
         {
             if (use.Symbol is not FSharpMemberOrFunctionOrValue member || use.IsFromDefinition) continue;
@@ -174,6 +185,8 @@ internal sealed class FSharpCellRewriter
                     {
                         if (parameter.Attributes.Any(a => a.AttributeType.LogicalName.StartsWith("ReflectedDefinition", StringComparison.Ordinal)))
                             return "the cell calls a method that quotes its argument";
+                        if (IsExpressionTree(parameter.Type))
+                            return "the cell calls a method that turns a lambda into an expression tree";
                     }
                 }
             }
@@ -184,6 +197,14 @@ internal sealed class FSharpCellRewriter
         }
 
         return null;
+    }
+
+    private static bool IsExpressionTree(FSharpType type)
+    {
+        type = Strip(type);
+        return type.HasTypeDefinition
+            && type.TypeDefinition.TryFullName is { } name
+            && name.Value == "System.Linq.Expressions.Expression`1";
     }
 
     private static string? FindUnsupportedDeclaration(FSharpList<SynModuleDecl> decls)
@@ -250,7 +271,7 @@ internal sealed class FSharpCellRewriter
             if (!IsEarlierCellValue(value)) continue;
 
             var captured = new Captured(
-                value.LogicalName, EmitName(value.LogicalName), TypeText(value, use), NullText(value));
+                value.LogicalName, EmitName(value.LogicalName), TypeText(value, use), NullText(value), DeclaredAt: null);
             if (captured.Expression is null) continue;
 
             if (!top.Earlier.Any(c => c.Name == captured.Name)) top.Earlier.Add(captured);
@@ -444,7 +465,7 @@ internal sealed class FSharpCellRewriter
         foreach (var binding in bindings)
             after = BindNames(after, binding, isStatic: true);
 
-        var bodies = let.isRecursive ? inner with { Scope = after.Scope } : inner;
+        var bodies = let.isRecursive ? inner with { Scope = BindRecursive(ctx, bindings, isStatic: true).Scope } : inner;
         foreach (var binding in bindings)
             VisitBinding(binding, bodies with { ModuleLevel = false }, ctx.Path + NameOf(binding.headPat));
 
@@ -491,10 +512,40 @@ internal sealed class FSharpCellRewriter
         // A value's right-hand side is a block only when it starts a line of its own. It is never
         // split: it runs once, where it stands.
         var rhs = Unwrap(binding.expr);
+
+        // F# makes a value generic only when its right-hand side is a plain expression, such as
+        // `[]` or `None`. A check written into it would leave the value fixed at the type its first
+        // use gives it. The check ahead of the `let` stays; the right-hand side gets none, though
+        // a lambda inside it still has its own.
+        if (IsGenericValue(binding))
+        {
+            VisitExpr(rhs, ctx with { Frame = null }, hint: name);
+            return;
+        }
+
         if (StartsLine(rhs.Range.StartLine, rhs.Range.StartColumn))
             VisitBlock(rhs, ctx, forceFirst: false);
         else
             VisitExpr(rhs, ctx, hint: name);
+    }
+
+    private bool IsGenericValue(SynBinding binding)
+    {
+        foreach (var id in BoundNames(binding))
+        {
+            if (!_definitions.TryGetValue((id.idRange.StartLine, id.idRange.StartColumn), out var use)) continue;
+            try
+            {
+                if (use.Symbol is FSharpMemberOrFunctionOrValue value && value.GenericParameters.Count > 0)
+                    return true;
+            }
+            catch
+            {
+                // A symbol FCS cannot describe is treated as generic: the right-hand side is left alone.
+                return true;
+            }
+        }
+        return false;
     }
 
     private void VisitFunctionDefinition(SynBinding binding, Ctx ctx, string name, bool isMember)
@@ -600,7 +651,7 @@ internal sealed class FSharpCellRewriter
                     foreach (var binding in bindings)
                         after = BindNames(after, binding, isStatic: false);
 
-                    var bodies = letOrUse.IsRecursive ? after : ctx;
+                    var bodies = letOrUse.IsRecursive ? BindRecursive(ctx, bindings, isStatic: false) : ctx;
                     foreach (var binding in bindings)
                     {
                         if (letOrUse.IsBang)
@@ -731,7 +782,7 @@ internal sealed class FSharpCellRewriter
                 var after = ctx;
                 foreach (var binding in letOrUse.Bindings)
                     after = BindNames(after, binding, isStatic: false);
-                var bodies = letOrUse.IsRecursive ? after : ctx;
+                var bodies = letOrUse.IsRecursive ? BindRecursive(ctx, letOrUse.Bindings, isStatic: false) : ctx;
                 foreach (var binding in letOrUse.Bindings)
                 {
                     if (letOrUse.IsBang)
@@ -997,7 +1048,45 @@ internal sealed class FSharpCellRewriter
             return ctx with { Scope = hidden.WithNext(ctx.Scope) };
         }
 
-        return Bind(ctx, PatternNames(binding.headPat), binding.isMutable, isStatic);
+        return Bind(ctx, BoundNames(binding), binding.isMutable, isStatic);
+    }
+
+    /// <summary>
+    /// The names a binding declares. A value whose name starts with a capital, such as
+    /// <c>let Tick = 0</c>, parses as a long identifier with no arguments, as a union case in a
+    /// pattern would; it is a name here when the check found a definition at that place.
+    /// </summary>
+    private IEnumerable<Ident> BoundNames(SynBinding binding)
+    {
+        var head = binding.headPat;
+        while (head is SynPat.Typed typed) head = typed.pat;
+        while (head is SynPat.Paren paren) head = paren.pat;
+        if (head is SynPat.LongIdent { argPats: SynArgPats.Pats { pats.IsEmpty: true } } longIdent
+            && longIdent.longDotId.LongIdent.Length == 1)
+        {
+            var id = longIdent.longDotId.LongIdent.Head;
+            return _definitions.ContainsKey((id.idRange.StartLine, id.idRange.StartColumn))
+                ? new[] { id }
+                : Array.Empty<Ident>();
+        }
+
+        return PatternNames(binding.headPat);
+    }
+
+    /// <summary>
+    /// The scope inside the bodies of a <c>let rec</c> group: every name the group binds is in
+    /// scope there, and none is shown. A value the group declares is still being made while those
+    /// bodies run, and reading it to show it would fail where the cell itself does not read it.
+    /// </summary>
+    private Ctx BindRecursive(Ctx ctx, IEnumerable<SynBinding> bindings, bool isStatic)
+    {
+        var scope = ctx.Scope;
+        foreach (var binding in bindings)
+        {
+            for (var v = BindNames(ctx with { Scope = null }, binding, isStatic).Scope; v is not null; v = v.Next)
+                scope = v with { Capturable = false, Next = scope };
+        }
+        return ctx with { Scope = scope };
     }
 
     private Ctx Bind(Ctx ctx, IEnumerable<Ident> names, bool mutable, bool isStatic)
@@ -1123,12 +1212,12 @@ internal sealed class FSharpCellRewriter
 
             if (!_definitions.TryGetValue((v.Line, v.Col), out var use)
                 || use.Symbol is not FSharpMemberOrFunctionOrValue symbol
-                || !IsShowable(symbol, v.IsSelf))
+                || !Showable(v, symbol))
                 continue;
 
             var expression = EmitName(v.Name);
             if (expression is null) continue;
-            captured.Add(new Captured(v.Name, expression, TypeText(symbol, use), NullText(symbol)));
+            captured.Add(new Captured(v.Name, expression, TypeText(symbol, use), NullText(symbol), (v.Line, v.Col)));
         }
 
         var earlier = ctx.Function < 0 ? _earlierInCell : ctx.Top?.Earlier ?? _earlierInCell;
@@ -1140,6 +1229,17 @@ internal sealed class FSharpCellRewriter
 
         return captured;
     }
+
+    // Asked once per name rather than once per statement: a cell with many values asks about the
+    // same ones at every statement.
+    private bool Showable(Var v, FSharpMemberOrFunctionOrValue symbol)
+    {
+        if (!_showable.TryGetValue((v.Line, v.Col), out var showable))
+            _showable[(v.Line, v.Col)] = showable = IsShowable(symbol, v.IsSelf);
+        return showable;
+    }
+
+    private readonly Dictionary<(int Line, int Col), bool> _showable = new();
 
     private static string? EmitName(string name)
     {
@@ -1225,6 +1325,15 @@ internal sealed class FSharpCellRewriter
 
     private Plan ToPlan()
     {
+        // The values shown are bounded across the cell, the nearest first: a cell of many
+        // statements gives each statement fewer.
+        var perStatement = Math.Clamp(MaxCapturedPerCell / Math.Max(1, _sites.Count), 1, MaxCapturedPerStatement);
+        foreach (var site in _sites)
+        {
+            if (site.Captured.Count > perStatement)
+                site.Captured.RemoveRange(perStatement, site.Captured.Count - perStatement);
+        }
+
         var probes = new FSharpProbeInfo[_sites.Count];
         for (var i = 0; i < _sites.Count; i++)
         {
@@ -1251,8 +1360,9 @@ internal sealed class FSharpCellRewriter
     /// </summary>
     private string Emit(int handle)
     {
-        // Each physical line of the output, with the cell line F# Interactive should take it for.
-        var physical = new List<(int Tag, string Text)>();
+        // Each physical line of the output, with the cell line F# Interactive should take it for,
+        // and for a statement's check, which statement and where its captured names start.
+        var physical = new List<(int Tag, string Text, int Site, List<int>? Columns)>();
         for (var i = 0; i < _lines.Length; i++)
         {
             var line = i + 1;
@@ -1266,23 +1376,27 @@ internal sealed class FSharpCellRewriter
                 {
                     // A split: the code before the body stays where it is, and the body moves down
                     // to a line of its own at the column it had.
-                    physical.Add((line, text[..col].TrimEnd()));
+                    physical.Add((line, text[..col].TrimEnd(), -1, null));
                     text = new string(' ', col) + text[col..];
                 }
 
                 var indent = new string(' ', col);
                 foreach (var insert in pair.Value)
-                    physical.Add((line, indent + InsertText(insert, handle)));
+                {
+                    var (inserted, columns) = InsertText(insert, handle);
+                    physical.Add((line, indent + inserted, insert.Site, columns.Select(c => c + col).ToList()));
+                }
             }
-            physical.Add((line, text));
+            physical.Add((line, text, -1, null));
         }
 
         var output = new StringBuilder();
         var lineMap = new List<int> { 0 };
+        var written = new Dictionary<int, List<(int Line, int Col)>>();
         var expected = 1;
         for (var i = 0; i < physical.Count; i++)
         {
-            var (tag, text) = physical[i];
+            var (tag, text, site, columns) = physical[i];
             if (tag != expected)
             {
                 output.Append("# ").Append(tag).Append('\n');
@@ -1291,12 +1405,21 @@ internal sealed class FSharpCellRewriter
             output.Append(text);
             if (i < physical.Count - 1) output.Append('\n');
             lineMap.Add(tag);
+            if (site >= 0 && columns is not null)
+                written[site] = columns.Select(c => (lineMap.Count - 1, c)).ToList();
             expected = tag + 1;
         }
 
         LineMap = lineMap.ToArray();
+        CapturesWritten = written;
         return output.ToString();
     }
+
+    /// <summary>
+    /// For each statement's check in the text <see cref="Emit"/> wrote last, where each captured
+    /// name was written, as the line of that text and the column.
+    /// </summary>
+    private Dictionary<int, List<(int Line, int Col)>> CapturesWritten { get; set; } = new();
 
     /// <summary>
     /// For each line of the text <see cref="Emit"/> wrote last, counting from 1, the cell line F#
@@ -1315,18 +1438,44 @@ internal sealed class FSharpCellRewriter
         return true;
     }
 
-    private string InsertText(Insert insert, int handle)
+    /// <summary>
+    /// The text of an insertion, and where in it each captured name starts.
+    /// </summary>
+    /// <remarks>
+    /// Nothing in it may resolve through a name a cell can define or open: no operator, and no
+    /// unqualified function. A cell that defines its own <c>&amp;&amp;</c> or <c>box</c> would
+    /// otherwise have its code run by every check. The text is keywords, literals, and names
+    /// qualified from <c>global</c>.
+    /// </remarks>
+    private (string Text, List<int> NameColumns) InsertText(Insert insert, int handle)
     {
+        var columns = new List<int>();
         if (insert.Site < 0)
-            return "let " + FrameName + " = if " + Probes + ".Armed then " + Probes + ".Enter() else 0L";
+            return ("let " + FrameName + " = if " + Probes + ".Armed then " + Probes + ".Enter() else 0L", columns);
 
         var site = _sites[insert.Site];
-        var values = site.Captured.Count == 0
-            ? "[||]"
-            : "[| " + string.Join("; ", site.Captured.Select(c => Box + " " + c.Expression)) + " |]";
         var arguments = handle + ", " + insert.Site + ", " + site.Frame;
-        return "if " + Probes + ".Armed && " + Probes + ".Hit(" + arguments + ") then "
-            + Probes + ".Pause(" + arguments + ", " + values + ")";
+        var text = new StringBuilder()
+            .Append("if ").Append(Probes).Append(".Armed then if ").Append(Probes).Append(".Hit(").Append(arguments)
+            .Append(") then ").Append(Probes).Append(".Pause(").Append(arguments).Append(", ");
+        if (site.Captured.Count == 0)
+        {
+            text.Append("[||]");
+        }
+        else
+        {
+            text.Append("[| ");
+            for (var i = 0; i < site.Captured.Count; i++)
+            {
+                if (i > 0) text.Append("; ");
+                text.Append(Box).Append(' ');
+                columns.Add(text.Length);
+                text.Append(site.Captured[i].Expression);
+            }
+            text.Append(" |]");
+        }
+        text.Append(')');
+        return (text.ToString(), columns);
     }
 
     // ------------------------------------------------------------------ verification
@@ -1367,14 +1516,142 @@ internal sealed class FSharpCellRewriter
                 return "the prepared text reads differently: expected " + a + ", found " + b;
         }
 
+        // The same code can still be typed differently. A value F# would make generic stops being
+        // generic when its right-hand side is no longer a plain expression, and nothing in the
+        // syntax says so. Every definition must come out with the type it has in the cell.
+        var originalTypes = DefinitionTypes(originalCheck);
+        var rewrittenTypes = DefinitionTypes(rewrittenCheck);
+        for (var i = 0; i < Math.Max(originalTypes.Count, rewrittenTypes.Count); i++)
+        {
+            var a = i < originalTypes.Count ? originalTypes[i] : "(end)";
+            var b = i < rewrittenTypes.Count ? rewrittenTypes[i] : "(end)";
+            if (a != b)
+                return "the prepared text types a definition differently: expected " + a + ", found " + b;
+        }
+
         return null;
     }
 
+    /// <summary>
+    /// Every definition in a checked text, in the order written, with its inferred type and how
+    /// many generic parameters it has. The rewriter's own definitions are left out.
+    /// </summary>
+    private static List<string> DefinitionTypes(FSharpCheckFileResults check)
+    {
+        var definitions = new List<(int Line, int Col, string Text)>();
+        foreach (var use in check.GetAllUsesOfAllSymbolsInFile(FSharpOption<CancellationToken>.None))
+        {
+            if (!use.IsFromDefinition || use.Symbol is not FSharpMemberOrFunctionOrValue value) continue;
+            if (value.LogicalName == FrameName) continue;
+
+            string text;
+            try
+            {
+                text = value.LogicalName + " <" + value.GenericParameters.Count + "> : "
+                    + value.FullType.Format(FSharpDisplayContext.Empty);
+            }
+            catch
+            {
+                text = value.LogicalName + " : ?";
+            }
+            definitions.Add((use.Range.StartLine, use.Range.StartColumn, text));
+        }
+
+        return definitions.OrderBy(d => d.Line).ThenBy(d => d.Col).Select(d => d.Text).ToList();
+    }
+
+    /// <summary>
+    /// Finds the captured values whose name, where the check reads it, means something other than
+    /// what the rewriter meant: a member such as a property that an <c>open</c> brought into scope
+    /// (reading it would run it), a different declaration of the same name, or, for a value from an
+    /// earlier cell, anything other than that cell's own top-level value.
+    /// </summary>
+    /// <returns>Each such value, as its statement and its place in that statement's list.</returns>
+    public static List<(int Site, int Index)> FindMisreadCaptures(Plan plan, FSharpCheckFileResults rewrittenCheck)
+    {
+        var misread = new List<(int Site, int Index)>();
+        var rewriter = plan.Rewriter;
+        if (rewriter is null) return misread;
+
+        var lineMap = rewriter.LineMap;
+        int Map(int line) => line > 0 && line < lineMap.Length ? lineMap[line] : line;
+
+        // Positions in a check of the prepared text are its own lines; declarations are matched to
+        // the cell's through the line map.
+        var usesAt = new Dictionary<(int Line, int Col), List<FSharpSymbolUse>>();
+        var declarations = new Dictionary<(int Line, int Col), FSharpSymbol>();
+        foreach (var use in rewrittenCheck.GetAllUsesOfAllSymbolsInFile(FSharpOption<CancellationToken>.None))
+        {
+            var at = (use.Range.StartLine, use.Range.StartColumn);
+            if (!usesAt.TryGetValue(at, out var list))
+                usesAt[at] = list = new List<FSharpSymbolUse>();
+            list.Add(use);
+            if (use.IsFromDefinition)
+                declarations[(Map(use.Range.StartLine), use.Range.StartColumn)] = use.Symbol;
+        }
+
+        for (var site = 0; site < rewriter._sites.Count; site++)
+        {
+            var captured = rewriter._sites[site].Captured;
+            if (!rewriter.CapturesWritten.TryGetValue(site, out var positions) || positions.Count != captured.Count)
+            {
+                for (var i = 0; i < captured.Count; i++) misread.Add((site, i));
+                continue;
+            }
+
+            for (var i = 0; i < captured.Count; i++)
+            {
+                if (!ReadsWhatWasMeant(captured[i], positions[i], usesAt, declarations))
+                    misread.Add((site, i));
+            }
+        }
+
+        return misread;
+    }
+
+    private static bool ReadsWhatWasMeant(
+        Captured captured, (int Line, int Col) written,
+        Dictionary<(int Line, int Col), List<FSharpSymbolUse>> usesAt,
+        Dictionary<(int Line, int Col), FSharpSymbol> declarations)
+    {
+        FSharpMemberOrFunctionOrValue? read = null;
+        foreach (var col in new[] { written.Col, written.Col + 2 })
+        {
+            if (!usesAt.TryGetValue((written.Line, col), out var uses)) continue;
+            read = uses.Select(u => u.Symbol).OfType<FSharpMemberOrFunctionOrValue>()
+                .FirstOrDefault(v => v.LogicalName == captured.Name);
+            if (read is not null) break;
+        }
+
+        if (read is null) return false;
+
+        try
+        {
+            // Reading a member runs it.
+            if (read.IsMember || read.IsProperty || read.IsEvent) return false;
+
+            if (captured.DeclaredAt is { } declaredAt)
+            {
+                return declarations.TryGetValue(declaredAt, out var declared) && declared.IsEffectivelySameAs(read);
+            }
+
+            // A value an earlier cell declared at its top level, not one this cell declares, and
+            // not one in a module that an open brought into scope.
+            if (declarations.Values.Any(d => d.IsEffectivelySameAs(read))) return false;
+            return read.DeclaringEntity is { } entity && InteractionModule.IsMatch(entity.Value.FullName);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    // Compared as a multiset: a warning the prepared text draws twice where the cell draws it once
+    // is a difference.
     private static List<string> Diagnostics(FSharpParseFileResults parse, FSharpCheckFileResults check)
         => parse.Diagnostics.Concat(check.Diagnostics)
             .Select(d => (d.Severity.IsError ? "Error" : "Warning") + " FS" + d.ErrorNumber + " ("
                 + d.StartLine + "," + d.StartColumn + "-" + d.EndLine + "," + d.EndColumn + ") " + d.Message)
-            .Distinct()
             .OrderBy(d => d, StringComparer.Ordinal)
             .ToList();
 
@@ -1392,6 +1669,22 @@ internal sealed class FSharpCellRewriter
 
         public string Emit(int handle)
             => Rewriter?.Emit(handle) ?? throw new InvalidOperationException("A refused cell has nothing to write.");
+
+        /// <summary>
+        /// The same plan without the captured values given, each as a statement and its place in
+        /// that statement's list.
+        /// </summary>
+        public Plan WithoutCaptures(IReadOnlyCollection<(int Site, int Index)> dropped)
+        {
+            if (Rewriter is null) return this;
+            foreach (var group in dropped.GroupBy(d => d.Site))
+            {
+                var captured = Rewriter._sites[group.Key].Captured;
+                foreach (var index in group.Select(d => d.Index).OrderByDescending(i => i))
+                    captured.RemoveAt(index);
+            }
+            return Rewriter.ToPlan();
+        }
     }
 
     private sealed record Ctx(
@@ -1405,7 +1698,14 @@ internal sealed class FSharpCellRewriter
         public Var WithNext(Var? next) => this with { Next = next };
     }
 
-    private sealed record Captured(string Name, string? Expression, string Type, string NullText);
+    /// <summary>
+    /// A value a statement's check hands over at a stop.
+    /// </summary>
+    /// <param name="DeclaredAt">
+    /// Where in the cell the name is declared, or <c>null</c> for a value from an earlier cell.
+    /// </param>
+    private sealed record Captured(
+        string Name, string? Expression, string Type, string NullText, (int Line, int Col)? DeclaredAt);
 
     private sealed record Site(
         int Line, int StatementEndLine, int CompiledLine, int Function, string Frame, List<Captured> Captured);

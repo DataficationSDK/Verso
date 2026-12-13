@@ -112,8 +112,11 @@ public sealed partial class FSharpKernel
         {
             // The prepared text passed every check made before running it, yet F# Interactive
             // would not compile it. A few errors are only raised as F# Interactive evaluates, such
-            // as a last line whose value it cannot give a type to. Nothing has run, so the cell runs
-            // as written instead and the user never sees an error raised in text they did not write.
+            // as a last line whose value it cannot give a type to. F# Interactive compiles a group
+            // of declarations whole before running any of it, and a cell is prepared only when it
+            // is a single group (a directive other than #nowarn would split it, and such a cell is
+            // refused), so nothing of the cell has run. It runs as written instead, and the user
+            // never sees an error raised in text they did not write.
             debug.Abandoned(unit);
             LastPreparationProblem = "F# Interactive did not compile the prepared text: " + result.CompilationErrorText;
             var asWritten = await RunUnpreparedAsync(fsi, debug, processedCode, context, console).ConfigureAwait(false);
@@ -235,6 +238,30 @@ public sealed partial class FSharpKernel
 
                 var (preparedParse, preparedCheck) = fsi.ParseAndCheckInteraction(text);
                 var problem = FSharpCellRewriter.Verify(plan, parse, check, preparedParse, preparedCheck);
+
+                // A name the rewriter meant as one variable can mean something else where the check
+                // reads it: a property an `open` brought into scope, which reading would run, or a
+                // value of the same name from an opened module. Those few are left out, and what is
+                // left is checked again.
+                if (problem is null && captureVariables)
+                {
+                    var misread = FSharpCellRewriter.FindMisreadCaptures(plan, preparedCheck);
+                    if (misread.Count > 0)
+                    {
+                        debug.Discard(unit);
+                        plan = plan.WithoutCaptures(misread);
+                        unit = debug.CreateUnit(cellId, code, plan.Probes, plan.Functions, out handle);
+                        text = plan.Emit(handle);
+                        if (change is not null)
+                            text = change(text);
+
+                        (preparedParse, preparedCheck) = fsi.ParseAndCheckInteraction(text);
+                        problem = FSharpCellRewriter.Verify(plan, parse, check, preparedParse, preparedCheck);
+                        if (problem is null && FSharpCellRewriter.FindMisreadCaptures(plan, preparedCheck).Count > 0)
+                            problem = "a variable shown at a stop would read something other than what it names";
+                    }
+                }
+
                 if (problem is null)
                 {
                     return new Preparation(

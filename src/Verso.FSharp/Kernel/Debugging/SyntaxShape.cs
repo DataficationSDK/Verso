@@ -121,6 +121,14 @@ internal static class SyntaxShape
                 return;
             }
 
+            // The contents of a byte string, or of any constant the parser keeps as an array.
+            if (node is Array array)
+            {
+                Output.Add("array " + array.Length);
+                foreach (var item in array) Walk(item);
+                return;
+            }
+
             if (IsGeneric(type, typeof(FSharpOption<>)) || IsGeneric(type, typeof(FSharpValueOption<>)))
             {
                 Walk(type.GetProperty("Value")!.GetValue(node));
@@ -161,9 +169,17 @@ internal static class SyntaxShape
             }
 
             var ns = type.Namespace ?? "";
+            if (ns.StartsWith("FSharp.Compiler.SyntaxTrivia", StringComparison.Ordinal)
+                || ns.StartsWith("FSharp.Compiler.Xml", StringComparison.Ordinal))
+            {
+                // Keyword positions, comments and documentation carry no meaning.
+                return;
+            }
+
             if (!ns.StartsWith("FSharp.Compiler.Syntax", StringComparison.Ordinal))
             {
-                // Trivia, documentation, and anything else outside the syntax proper.
+                // Something the walk does not know how to compare. Its kind at least must match.
+                Output.Add("? " + type.FullName);
                 return;
             }
 
@@ -203,16 +219,15 @@ internal static class SyntaxShape
     }
 
     /// <summary>
-    /// Whether an expression is a check the rewriter inserted:
-    /// <c>if FSharpCellProbes.Armed &amp;&amp; ... then ...</c> with no <c>else</c>.
+    /// Whether an expression is a check the rewriter inserted.
     /// </summary>
     internal static bool IsProbe(SynExpr e)
     {
-        if (e is not SynExpr.IfThenElse { elseExpr: null, ifExpr: SynExpr.App { funcExpr: SynExpr.App { isInfix: true, argExpr: var left } } })
+        // `if FSharpCellProbes.Armed then if FSharpCellProbes.Hit(...) then ...`, neither with an else.
+        if (e is not SynExpr.IfThenElse { elseExpr: null, ifExpr: SynExpr.LongIdent armed, thenExpr: SynExpr.IfThenElse { elseExpr: null } })
             return false;
 
-        if (left is not SynExpr.LongIdent longIdent) return false;
-        var ids = longIdent.longDotId.LongIdent.Select(id => id.idText).ToArray();
+        var ids = armed.longDotId.LongIdent.Select(id => id.idText).ToArray();
         return ids.Length >= ArmedPath.Length && ids.Skip(ids.Length - ArmedPath.Length).SequenceEqual(ArmedPath);
     }
 

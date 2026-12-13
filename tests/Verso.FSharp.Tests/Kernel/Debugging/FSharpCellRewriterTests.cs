@@ -1,4 +1,5 @@
 using Verso.Abstractions;
+using Verso.FSharp.Kernel.Debugging;
 
 namespace Verso.FSharp.Tests.Kernel.Debugging;
 
@@ -560,18 +561,6 @@ public sealed class FSharpCellRewriterTests
     }
 
     [TestMethod]
-    public void UnsupportedCells_RunAsWritten_WithTheReasonKnown()
-    {
-        using var harness = new EquivalenceHarness();
-        harness.Run("semicolons", "let a = 1;;\nlet b = a + 1\nb");
-        harness.Run("line directive", "# 10\nlet c = 1\nc");
-        harness.Run("conditional", "#if INTERACTIVE\nlet d = 1\n#else\nlet d = 2\n#endif\nd");
-        harness.Run("reserved name", "let __verso_x = 1\n__verso_x + 1");
-        Assert.AreEqual("", string.Join("\n", harness.Differences));
-        Assert.AreEqual(4, harness.Refused.Count, string.Join("\n", harness.Refused));
-    }
-
-    [TestMethod]
     public void QueryAndOtherBuilders_AreLeftAlone()
     {
         using var harness = RunNotebook(Cell(
@@ -672,5 +661,204 @@ public sealed class FSharpCellRewriterTests
 
         AssertEquivalent(harness);
         CollectionAssert.IsSubsetOf(new[] { 2, 4, 5, 6, 7, 8, 9, 10, 13, 14, 17 }, StoppedLines(harness));
+    }
+
+    [TestMethod]
+    public void AGenericValue_StaysGeneric()
+    {
+        // F# generalizes a value only when its right-hand side is a plain expression. A check
+        // inside it would leave the session holding the value at whatever type its first use gave
+        // it, and a later cell that uses it at another type would no longer compile.
+        using var harness = RunNotebook(
+            Cell("let empty =", "    []", "let n = 1 :: empty", "n"),
+            "\"a\" :: empty",
+            Cell("let nothing =", "    None", "let some = Option.defaultValue 3 nothing", "some"),
+            "Option.defaultValue \"x\" nothing",
+            Cell("let ident =", "    id", "let three = ident 3", "three"),
+            "ident \"y\"",
+            Cell("type Holder<'T> = { Items: 'T list }", "let emptyHolder =", "    { Items = [] }",
+                "let ints = { emptyHolder with Items = [1] }", "ints"),
+            "{ emptyHolder with Items = [\"z\"] }");
+
+        AssertEquivalent(harness);
+
+        // Still debuggable: the check ahead of each `let` stays.
+        CollectionAssert.IsSubsetOf(new[] { 1, 3, 4 }, StoppedLines(harness, 0));
+    }
+
+    [TestMethod]
+    public void ACellsOwnOperatorsAndFunctions_AreNeverCalledByTheChecks()
+    {
+        using var harness = RunNotebook(
+            Cell(
+                "let (&&) (a: bool) (b: bool) =",
+                "    printfn \"my and\"",
+                "    a || b",
+                "let box (x: 'a) =",
+                "    printfn \"my box\"",
+                "    obj ()",
+                "let not (b: bool) =",
+                "    printfn \"my not\"",
+                "    b",
+                "let ignore _ =",
+                "    printfn \"my ignore\"",
+                "let id x =",
+                "    printfn \"my id\"",
+                "    x",
+                "let (|>) x f =",
+                "    printfn \"my pipe\"",
+                "    f x",
+                "let (+) (a: int) (b: int) =",
+                "    printfn \"my plus\"",
+                "    a - b",
+                "let k = 1",
+                "let j = k + 1",
+                "j"),
+            Cell("let later = j * 2", "later"));
+
+        AssertEquivalent(harness);
+
+        // The cell's own + was called, and stepped into, as an ordinary run calls it.
+        Assert.IsTrue(harness.Stops.Any(s => s.Stop.Frames[0].Name == "op_Addition" || s.Stop.Frames[0].Line == 19),
+            string.Join(" | ", harness.Stops.Select(s => s.Stop.Frames[0].Name + "@" + s.Stop.Frames[0].Line)));
+    }
+
+    [TestMethod]
+    public void ALambdaTurnedIntoAnExpressionTree_IsLeftAsWritten()
+    {
+        using var harness = RunNotebook(
+            Cell(
+                "open System.Linq",
+                "let q =",
+                "    [1; 2; 3].AsQueryable().Where(fun x ->",
+                "        x > 1)",
+                "(q |> Seq.toList, q.Expression.ToString())"),
+            Cell(
+                "type Show =",
+                "    static member Of(e: System.Linq.Expressions.Expression<System.Func<int, int>>) = e.ToString()",
+                "Show.Of(fun x ->",
+                "    x + 1)"));
+
+        AssertEquivalent(harness, allowRefusals: true);
+        Assert.AreEqual(2, harness.Refused.Count, string.Join("\n", harness.Refused));
+        Assert.IsTrue(harness.Refused.All(r => r.Contains("expression tree", StringComparison.Ordinal)),
+            string.Join("\n", harness.Refused));
+    }
+
+    [TestMethod]
+    public void ARecursiveValue_IsNotReadBeforeItIsReady()
+    {
+        using var harness = RunNotebook(
+            Cell(
+                "let rec v : int = f 0",
+                "and f n =",
+                "    printfn \"in f\"",
+                "    if n > 0 then v else 42",
+                "v"),
+            Cell(
+                "let g () =",
+                "    let rec h n =",
+                "        printfn \"in h\"",
+                "        if n > 0 then List.length w else 7",
+                "    and w : int list = [ h 0 ]",
+                "    w",
+                "g ()"));
+
+        AssertEquivalent(harness);
+
+        // Inside the group's own bodies the value is not ready to be read; after it, it is.
+        Assert.IsFalse(harness.Stops.Any(s => s.Stop.Frames[0].Line == 3 && s.Stop.Frames[0].Variables.Any(v => v.Name == "v")));
+        Assert.IsTrue(harness.Stops.Any(s => s.Stop.Frames[0].Line == 5 && s.Stop.Frames[0].Variables.Any(v => v.Name == "v" && v.Value == "42")));
+        var stops = string.Join(" | ", harness.Stops.Select(s => s.Stop.Frames[0].Line + ":" + string.Join(",", s.Stop.Frames[0].Variables.Select(v => v.Name + "=" + v.Value))));
+        Assert.IsTrue(harness.Stops.Any(s => s.Stop.Frames[0].Name == "h" && s.Stop.Frames[0].Line == 4), stops);
+        Assert.IsFalse(harness.Stops.Any(s => s.Stop.Frames[0].Name == "h" && s.Stop.Frames[0].Variables.Any(v => v.Name == "w")), stops);
+        Assert.IsTrue(harness.Stops.Any(s => s.Stop.Frames[0].Line == 6 && s.Stop.Frames[0].Variables.Any(v => v.Name == "w" && v.Value == "[7]")), stops);
+    }
+
+    [TestMethod]
+    public void ACapturedName_NeverRunsAMemberOfTheSameName()
+    {
+        using var harness = RunNotebook(
+            Cell("type Noisy =", "    static member Tick = (printfn \"Tick read\"; 7)", "let Tick = 0"),
+            Cell("printfn \"%d\" Tick", "open type Noisy", "let q = 2", "q"));
+
+        AssertEquivalent(harness);
+    }
+
+    [TestMethod]
+    public void AValueHiddenByAnOpen_IsLeftOutOfTheVariables()
+    {
+        using var harness = new EquivalenceHarness { StepEverything = false };
+        harness.Run("defining", Cell("module M =", "    let answer = 99", "let answer = 1"));
+        var stops = harness.Run("reading", Cell("let before = answer", "open M", "let after = answer", "after"),
+            breakpoints: new[] { 4 });
+
+        AssertEquivalent(harness);
+        var names = stops.Single().Frames[0].Variables.Select(v => v.Name).ToArray();
+        CollectionAssert.Contains(names, "before");
+        CollectionAssert.Contains(names, "after");
+        CollectionAssert.DoesNotContain(names, "answer", "`answer` no longer means the value from the earlier cell here.");
+        Assert.AreEqual(0, harness.Notes.Count, string.Join("\n", harness.Notes));
+    }
+
+    [TestMethod]
+    public void OpenAtTheTopOfACell_KeepsItsVariables()
+    {
+        using var harness = new EquivalenceHarness { StepEverything = false };
+        harness.Run("defining", "let answer = 41");
+        var stops = harness.Run("reading", Cell("open System", "let a = answer + 1", "let b = Math.Max(a, 2)", "b"),
+            breakpoints: new[] { 4 });
+
+        AssertEquivalent(harness);
+        Assert.AreEqual(0, harness.Notes.Count, string.Join("\n", harness.Notes));
+        CollectionAssert.AreEqual(new[] { "b", "a", "answer" }, stops.Single().Frames[0].Variables.Select(v => v.Name).ToArray());
+    }
+
+    [TestMethod]
+    public void ACellWithManyValues_IsPreparedToABoundedSize()
+    {
+        // Every statement of the cell's own code could show every value declared above it, and
+        // every value from earlier cells it reads. Written out for each statement, that grows with
+        // the square of the cell's length.
+        using var harness = new EquivalenceHarness { StepEverything = false };
+        harness.Run("earlier", string.Join("\n", Enumerable.Range(1, 120).Select(i => $"let e{i} = {i}")));
+
+        var lines = Enumerable.Range(1, 400).Select(i => $"let v{i} = {i} + e{1 + i % 120}").ToList();
+        lines.Add("let total () =");
+        lines.AddRange(Enumerable.Range(1, 100).Select(i => $"    let w{i} = v{i} + {i}"));
+        lines.Add("    w1 + w100");
+        lines.Add("total ()");
+        var cell = string.Join("\n", lines);
+        harness.Run("large", cell);
+
+        AssertEquivalent(harness);
+        var (_, text, probes) = harness.Prepared.Single(p => p.Label == "large");
+        var captured = probes.Sum(p => p.Names.Length);
+        Assert.IsTrue(captured <= FSharpCellRewriter.MaxCapturedPerCell, $"{captured} values captured in all.");
+        Assert.IsTrue(probes.All(p => p.Names.Length > 0), "Every statement still shows something.");
+        Assert.IsTrue(text.Length < 25 * cell.Length, $"The prepared text is {text.Length} characters for a cell of {cell.Length}.");
+    }
+
+    [TestMethod]
+    public void UnsupportedCells_SayWhy()
+    {
+        using var harness = new EquivalenceHarness();
+        harness.Run("semicolons", "let a = 1;;\nlet b = a + 1\nb");
+        harness.Run("line directive", "# 10\nlet c = 1\nc");
+        harness.Run("conditional", "#if INTERACTIVE\nlet d = 1\n#else\nlet d = 2\n#endif\nd");
+        harness.Run("reserved name", "let __verso_x = 1\n__verso_x + 1");
+        harness.Run("time", "let e = 1\n#time \"off\"\nlet f = e + 1\nf");
+
+        Assert.AreEqual("", string.Join("\n", harness.Differences));
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                "semicolons: the cell contains ';;'",
+                "line directive: the cell contains a line directive",
+                "conditional: the cell uses conditional compilation",
+                "reserved name: the cell uses a name reserved for the debugger",
+                "time: the cell uses the #time directive",
+            },
+            harness.Refused);
     }
 }

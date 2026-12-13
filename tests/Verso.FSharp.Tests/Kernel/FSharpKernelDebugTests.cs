@@ -618,12 +618,13 @@ public sealed class FSharpKernelDebugTests
         using var cts = new CancellationTokenSource();
         var context = new StubExecutionContext { CancellationToken = cts.Token };
 
-        // Never stops and never ends by itself.
+        // Never stops and never ends by itself. It says so once it is running its own code, which
+        // is past the point where the cell is prepared.
         var run = _kernel.DebugAsync(
-            "let mutable spins = 0L\nwhile true do\n    spins <- spins + 1L",
+            "Variables.Set(\"running\", true)\nlet mutable spins = 0L\nwhile true do\n    spins <- spins + 1L",
             context, new FakeDebugSession());
 
-        await Task.Delay(300);
+        await WaitUntil(() => context.Variables.TryGet<bool>("running", out var running) && running);
         Assert.IsFalse(run.IsCompleted);
         cts.Cancel();
 
@@ -1273,6 +1274,121 @@ public sealed class FSharpKernelDebugTests
     }
 
     [TestMethod]
+    public async Task TwoFSharpKernels_DebuggingAtOnce_EachStopsOnlyInItsOwnCells()
+    {
+        var other = new FSharpKernel();
+        await other.InitializeAsync();
+        try
+        {
+            var definedHere = new StubExecutionContext();
+            AssertNoError(await _kernel.DebugAsync("let here x =\n    let y = x + 1\n    y", definedHere, new FakeDebugSession()));
+            var definedThere = new StubExecutionContext();
+            AssertNoError(await other.DebugAsync("let there x =\n    let y = x + 2\n    y", definedThere, new FakeDebugSession()));
+
+            // Each session holds a breakpoint in both kernels' functions, as a host showing both
+            // notebooks might. Each kernel must report only its own.
+            using var hereStopped = new ManualResetEventSlim();
+            using var thereStopped = new ManualResetEventSlim();
+            using var answered = new ManualResetEventSlim();
+            var hereSession = new FakeDebugSession()
+                .SetBreakpoints(definedHere.CellId, 3)
+                .SetBreakpoints(definedThere.CellId, 3);
+            hereSession.OnStop = _ => { hereStopped.Set(); answered.Wait(); };
+            var thereSession = new FakeDebugSession()
+                .SetBreakpoints(definedHere.CellId, 3)
+                .SetBreakpoints(definedThere.CellId, 3);
+            thereSession.OnStop = _ => { thereStopped.Set(); answered.Wait(); };
+
+            var hereRun = Task.Run(() => _kernel.DebugAsync("here 1 + here 2", new StubExecutionContext(), hereSession));
+            var thereRun = Task.Run(() => other.DebugAsync("there 1 + there 2", new StubExecutionContext(), thereSession));
+            try
+            {
+                Assert.IsTrue(hereStopped.Wait(Patience));
+                Assert.IsTrue(thereStopped.Wait(Patience), "Both kernels are stopped at the same moment.");
+            }
+            finally
+            {
+                answered.Set();
+            }
+
+            var hereOutputs = await hereRun.WaitAsync(Patience);
+            var thereOutputs = await thereRun.WaitAsync(Patience);
+            Assert.AreEqual("5", hereOutputs[^1].Content);
+            Assert.AreEqual("7", thereOutputs[^1].Content);
+            Assert.AreEqual(2, hereSession.Stops.Count);
+            Assert.AreEqual(2, thereSession.Stops.Count);
+            Assert.IsTrue(hereSession.Stops.All(s => s.Frames[0].CellId == definedHere.CellId));
+            Assert.IsTrue(thereSession.Stops.All(s => s.Frames[0].CellId == definedThere.CellId));
+        }
+        finally
+        {
+            await other.DisposeAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task ACellRunInGroupsByADirective_IsRefused_AndRunsItsSideEffectsOnce()
+    {
+        // F# Interactive runs the declarations before a directive such as #time as a group of
+        // their own. A cell like this cannot be prepared and run as one, so it is run as written.
+        const string cell = "runs <- runs + 1\nprintfn \"side effect %d\" runs\n#time \"off\"\nlet boom () = failwith \"x\"\nboom ()";
+
+        var plain = new FSharpKernel();
+        await plain.InitializeAsync();
+        await plain.ExecuteAsync("let mutable runs = 0", new StubExecutionContext());
+        var expected = await plain.ExecuteAsync(cell, new StubExecutionContext());
+        var expectedRuns = await plain.ExecuteAsync("runs", new StubExecutionContext());
+        await plain.DisposeAsync();
+
+        await _kernel.ExecuteAsync("let mutable runs = 0", new StubExecutionContext());
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 2);
+        var outputs = await _kernel.DebugAsync(cell, context, session);
+        var runs = await _kernel.ExecuteAsync("runs", new StubExecutionContext());
+
+        CollectionAssert.AreEqual(
+            expected.Select(o => o.Content).ToArray(),
+            outputs.Select(o => o.Content).ToArray(),
+            string.Join(" | ", outputs.Select(o => o.Content)));
+        Assert.AreEqual(expectedRuns[^1].Content, runs[^1].Content, "The side effect happened once.");
+        Assert.AreEqual(Strings.Debug_FSharp_CellNotPausable, context.WrittenOutputs[0].Content);
+    }
+
+    [TestMethod]
+    public async Task ItAfterADirectiveGroup_IsTheSameAsAnOrdinaryRun()
+    {
+        var plain = new FSharpKernel();
+        await plain.InitializeAsync();
+        await plain.ExecuteAsync("42", new StubExecutionContext());
+        var expectedCell = await plain.ExecuteAsync("43\n#time \"off\"\nlet z = 1", new StubExecutionContext());
+        var expectedIt = await plain.ExecuteAsync("it", new StubExecutionContext());
+        await plain.DisposeAsync();
+
+        await _kernel.DebugAsync("42", new StubExecutionContext(), new FakeDebugSession());
+        var cellOutputs = await _kernel.DebugAsync("43\n#time \"off\"\nlet z = 1", new StubExecutionContext(), new FakeDebugSession());
+        var it = await _kernel.DebugAsync("it", new StubExecutionContext(), new FakeDebugSession());
+
+        CollectionAssert.AreEqual(
+            expectedCell.Select(o => o.Content).ToArray(),
+            cellOutputs.Where(o => o.Content != Strings.Debug_FSharp_CellNotPausable).Select(o => o.Content).ToArray());
+        Assert.AreEqual(expectedIt[^1].Content, it[^1].Content);
+    }
+
+    [TestMethod]
+    public async Task APreparedTextWithADifferentByteString_IsNotRun()
+    {
+        // A byte string's contents are data the tree carries outside its syntax nodes.
+        _kernel.PreparedTextOverride = text => text.Replace("\"abc\"B", "\"abd\"B");
+
+        var context = new StubExecutionContext();
+        var outputs = await _kernel.DebugAsync("let bytes = \"abc\"B\nlet last = bytes.[2]\nlast", context, new FakeDebugSession());
+
+        AssertNoError(outputs);
+        Assert.AreEqual("99", outputs[^1].Content);
+        Assert.AreEqual(Strings.Debug_FSharp_CellNotPausable, context.WrittenOutputs[0].Content);
+    }
+
+    [TestMethod]
     public async Task ATaskTheCellReturns_StopsWhileItRuns()
     {
         var context = new StubExecutionContext();
@@ -1304,6 +1420,35 @@ public sealed class FSharpKernelDebugTests
 
         Assert.AreEqual(1, session.Stops.Count);
         Assert.AreEqual("9", Variable(session.Stops[0], "y").Value);
+    }
+
+    private sealed class Noisy
+    {
+        public static int ToStringCalls;
+
+        public override string ToString()
+        {
+            Interlocked.Increment(ref ToStringCalls);
+            return "noisy";
+        }
+    }
+
+    [TestMethod]
+    public void ShowingAValue_RunsItsOwnToStringOnly()
+    {
+        // The value itself is shown through its ToString, as the C# kernel shows it. What it holds
+        // is not: the C# kernel shows a list as a count, and runs nothing of the items.
+        Noisy.ToStringCalls = 0;
+        Assert.AreEqual("noisy", FSharpValueDescriber.Describe(new Noisy()));
+        Assert.AreEqual(1, Noisy.ToStringCalls);
+
+        Noisy.ToStringCalls = 0;
+        var list = Microsoft.FSharp.Collections.ListModule.OfSeq(new[] { new Noisy(), new Noisy() });
+        StringAssert.StartsWith(FSharpValueDescriber.Describe(list), "[");
+        FSharpValueDescriber.Describe(new[] { new Noisy() });
+        FSharpValueDescriber.Describe(Tuple.Create(1, new Noisy()));
+        FSharpValueDescriber.Describe(Microsoft.FSharp.Core.FSharpOption<Noisy>.Some(new Noisy()));
+        Assert.AreEqual(0, Noisy.ToStringCalls, "Nothing the items or fields are was run to show them.");
     }
 
     [TestMethod]

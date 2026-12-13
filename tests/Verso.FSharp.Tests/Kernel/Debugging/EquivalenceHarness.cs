@@ -43,8 +43,11 @@ internal sealed class EquivalenceHarness : IDisposable
     /// <summary>Every difference found, one line each.</summary>
     public List<string> Differences { get; } = new();
 
-    /// <summary>How many cells ran prepared for debugging.</summary>
-    public int Prepared { get; private set; }
+    /// <summary>The cells that ran prepared for debugging: the text each ran as, and its statements.</summary>
+    public List<(string Label, string Text, FSharpProbeInfo[] Probes)> Prepared { get; } = new();
+
+    /// <summary>Every line a cell would have put in its output about debugging.</summary>
+    public List<string> Notes { get; } = new();
 
     /// <summary>Every stop made, for tests that check where cells stopped.</summary>
     public List<(Guid Cell, DebugStop Stop)> Stops { get; } = new();
@@ -90,6 +93,10 @@ internal sealed class EquivalenceHarness : IDisposable
         var preparation = FSharpKernel.Prepare(_debugged, _controller, code, code, cellId);
         if (preparation.Unit is null && preparation.Note is not null)
             Refused.Add($"{label}: {preparation.Problem}");
+        if (preparation.Note is not null)
+            Notes.Add($"{label}: {preparation.Note}");
+        if (preparation.Text is not null)
+            Prepared.Add((label, preparation.Text, preparation.Unit!.Probes));
 
         session ??= StepEverything && breakpoints is null
             ? new FakeDebugSession(Enumerable.Repeat(DebugResumeAction.StepInto, 5000).ToArray())
@@ -110,7 +117,6 @@ internal sealed class EquivalenceHarness : IDisposable
         {
             if (preparation.Unit is { } unit)
             {
-                Prepared++;
                 _controller.Adopt(unit);
                 using (_controller.RecordAssemblies(unit))
                     debugged = _debugged.EvalInteraction(preparation.Text!, CancellationToken.None, context, stdout, stderr);

@@ -21,6 +21,8 @@ namespace Verso.FSharp.Kernel.Debugging;
 /// Records, unions and tuples are taken apart through F# reflection, which reads the fields the
 /// compiler generated and runs none of the cell's own code. Anything else is shown through its
 /// <c>ToString</c>, which can run code a cell wrote; the controller makes sure that code cannot stop.
+/// What a value holds, the items of a list or the fields of a record, is never shown that way:
+/// an item that is not itself a plain value or an F# structure is named rather than shown.
 /// </para>
 /// </remarks>
 internal static class FSharpValueDescriber
@@ -78,7 +80,7 @@ internal static class FSharpValueDescriber
             case Unit:
                 text.Append("()");
                 return;
-            case Exception ex:
+            case Exception ex when depth == 0:
                 text.Append(ex.GetType().Name).Append(": ").Append(Cut(ex.Message));
                 return;
             case Delegate:
@@ -135,6 +137,24 @@ internal static class FSharpValueDescriber
 
         if (depth < MaxDepth && TryAppendFSharpStructure(text, value, type, depth))
             return;
+
+        // What a value holds is shown only as far as that runs none of the cell's code. The value
+        // itself is shown through its ToString or Count, as the C# kernel shows one; an item or a
+        // field that would need the same is named instead.
+        if (depth > 0)
+        {
+            // A date, a time span or a GUID is the runtime's own and formats without running
+            // anything of the cell's.
+            if (value is IFormattable plain && type.IsValueType && !type.IsGenericType
+                && type.Assembly == typeof(object).Assembly)
+            {
+                text.Append(Cut(plain.ToString(null, CultureInfo.CurrentCulture)));
+                return;
+            }
+
+            text.Append('{').Append(FriendlyName(type)).Append('}');
+            return;
+        }
 
         if (value is ICollection collection)
         {
