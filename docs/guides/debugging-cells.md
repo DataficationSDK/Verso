@@ -65,6 +65,8 @@ Code that lives outside the notebook, such as a library or a NuGet or pip packag
 
 An F# cell is prepared for stopping the way a C# cell is: when you run it with debugging on, each statement is given a check first. Before the cell runs, Verso confirms that the prepared cell compiles with exactly the warnings of the cell you wrote and reads the same, construct for construct, at the same lines. A cell that fails that check runs exactly as you wrote it.
 
+F# can also turn code into data: a quotation, or a lambda handed to a query provider as an expression tree. A check written into such code would become part of that data, so the checks are kept out of it, and they are written in a form F# refuses to compile inside it. Should one land there all the same, the prepared cell does not compile, nothing of it has run, and the cell runs as you wrote it with a line in its output saying it could not be prepared.
+
 **Where an F# cell can stop:**
 
 - the cell's own statements and declarations of values, and its last line
@@ -86,7 +88,7 @@ A value F# makes generic, such as `let empty =` followed by `[]` on the next lin
 | A lambda or a computation expression written on one line, and an arm or branch whose body shares its line with more code | No stop of its own; a step passes over it. |
 | `query` and other computation expressions from libraries or your own builders | No stops inside their bodies. |
 | A cell using `;;`, `#if`, line directives of its own, or any directive other than `#nowarn` (such as `#time`) | A line in its output saying it could not be prepared. It runs normally. |
-| A call to a method, constructor or indexer that may take a lambda as a quotation or a LINQ expression tree rather than as code, such as `AsQueryable().Where(fun x -> ...)`: any member with a parameter typed as an F# quotation, a LINQ expression, or a type parameter, and a named argument or `<-` that sets a property of such a type | No stops anywhere inside the call. The statement holding it still stops, and so does the rest of the cell. |
+| A call to a method, constructor or indexer that may take a lambda as a quotation or a LINQ expression tree rather than as code, such as `AsQueryable().Where(fun x -> ...)`: any member with a parameter typed as an F# quotation, a LINQ expression, or a type parameter, and a named argument or `<-` that sets a property or field of such a type | No stops anywhere inside the call. The statement holding it still stops, and so does the rest of the cell. |
 | A cell that cannot be prepared for some other reason | A line in its output saying so. It runs normally. |
 | A cell whose variables cannot be read at a stop | A line in its output saying so. It still stops, with the Variables list empty. |
 
