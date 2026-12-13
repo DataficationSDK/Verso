@@ -353,6 +353,84 @@ public sealed class NotebookDebuggerTests
     }
 
     [TestMethod]
+    public async Task ACellRunWithDebuggingOff_StillHasItsBreakpointsMovedPastItsMagicLines()
+    {
+        var kernel = new DefiningKernel();
+        var debugger = new NotebookDebugger();
+        var pipeline = BuildPipeline(kernel, debugger);
+
+        var defining = new CellModel { Type = "code", Language = kernel.LanguageId, Source = "#!passthrough\ndef f(x):\n    y = x * 2\n    return y" };
+        var calling = new CellModel { Type = "code", Language = kernel.LanguageId, Source = "f(21)" };
+        await pipeline.ExecuteAsync(defining, CancellationToken.None).WaitAsync(Patience);
+
+        debugger.Enabled = true;
+        debugger.SetBreakpoints(defining.Id, new[] { 3 });
+
+        // The calling cell runs into the function the first cell defined and stops at line 2 of
+        // the code that cell gave the kernel, the line below "def f(x):".
+        kernel.StopAt = (defining.Id, 2);
+        var running = Task.Run(() => pipeline.ExecuteAsync(calling, CancellationToken.None));
+        await WaitUntil(() => debugger.CurrentStop is not null);
+
+        CollectionAssert.AreEqual(new[] { 2 }, kernel.BreakpointsSeen);
+        Assert.AreEqual(defining.Id, debugger.CurrentStop!.Frames[0].CellId);
+        Assert.AreEqual(3, debugger.CurrentStop!.Frames[0].Line);
+
+        debugger.Resume(DebugResumeAction.Continue);
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Success, (await running.WaitAsync(Patience)).Status);
+    }
+
+    [TestMethod]
+    public async Task ACellRerunWithDebuggingOff_ReplacesTheOffsetOfItsLastDebuggedRun()
+    {
+        var kernel = new DefiningKernel();
+        var debugger = new NotebookDebugger { Enabled = true };
+        var pipeline = BuildPipeline(kernel, debugger);
+
+        var defining = new CellModel { Type = "code", Language = kernel.LanguageId, Source = "def f(x):\n    y = x * 2\n    return y" };
+        var calling = new CellModel { Type = "code", Language = kernel.LanguageId, Source = "f(21)" };
+        await pipeline.ExecuteAsync(defining, CancellationToken.None).WaitAsync(Patience);
+
+        // A magic line goes in above the code and the cell is run again, this time not debugged.
+        debugger.Enabled = false;
+        defining.Source = "#!passthrough\n" + defining.Source;
+        await pipeline.ExecuteAsync(defining, CancellationToken.None).WaitAsync(Patience);
+
+        debugger.Enabled = true;
+        debugger.SetBreakpoints(defining.Id, new[] { 3 });
+
+        kernel.StopAt = (defining.Id, 2);
+        var running = Task.Run(() => pipeline.ExecuteAsync(calling, CancellationToken.None));
+        await WaitUntil(() => debugger.CurrentStop is not null);
+
+        CollectionAssert.AreEqual(new[] { 2 }, kernel.BreakpointsSeen);
+        Assert.AreEqual(3, debugger.CurrentStop!.Frames[0].Line);
+
+        debugger.Resume(DebugResumeAction.Continue);
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Success, (await running.WaitAsync(Patience)).Status);
+    }
+
+    [TestMethod]
+    public void ARunUnderWay_HearsWhenAnotherCellsBreakpointsMoveInTheKernelsLines()
+    {
+        var debugger = new NotebookDebugger { Enabled = true };
+        var cell = Guid.NewGuid();
+        debugger.SetBreakpoints(cell, new[] { 3 });
+
+        using var session = debugger.BeginRun(Guid.NewGuid(), lineOffset: 0, CancellationToken.None);
+        var heard = 0;
+        session.BreakpointsChanged += () => heard++;
+
+        debugger.RecordRun(cell, lineOffset: 1);
+        Assert.AreEqual(1, heard);
+        CollectionAssert.AreEqual(new[] { 2 }, session.GetBreakpoints(cell).ToArray());
+
+        // Run again from the same place, nothing has moved.
+        debugger.RecordRun(cell, lineOffset: 1);
+        Assert.AreEqual(1, heard);
+    }
+
+    [TestMethod]
     public async Task CodeRunOnTheNotebooksBehalf_IsNeverStopped()
     {
         await using var scaffold = new Verso.Scaffold();
@@ -369,6 +447,175 @@ public sealed class NotebookDebuggerTests
 
         Assert.AreEqual("42", outputs[^1].Content);
         Assert.IsNull(scaffold.Debugger.CurrentStop);
+    }
+
+    [TestMethod]
+    public async Task ACellRunThroughNotebookOperations_IsNeverStopped_ThoughTheUserRunningItIs()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "csharp";
+        scaffold.RegisterKernel(new CSharpKernel());
+        var cell = scaffold.AddCell(source: "var a = 1;\nvar b = a + 41;\nb");
+
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(cell.Id, new[] { 2 });
+        var everStopped = false;
+        scaffold.Debugger.Changed += () => everStopped |= scaffold.Debugger.CurrentStop is not null;
+
+        // A dashboard tile's Run button, or an extension, has no token that Stop could cancel.
+        await scaffold.NotebookOps.ExecuteCellAsync(cell.Id).WaitAsync(Patience);
+
+        Assert.IsFalse(everStopped);
+        Assert.AreEqual("42", cell.Outputs[^1].Content);
+
+        // The same cell, run the way a front end runs it for the user, still stops.
+        using var cts = new CancellationTokenSource();
+        var running = Task.Run(() => scaffold.ExecuteCellAsync(cell.Id, cts.Token));
+        await WaitUntil(() => scaffold.Debugger.CurrentStop is not null);
+        Assert.AreEqual(2, scaffold.Debugger.CurrentStop!.Frames[0].Line);
+
+        cts.Cancel();
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Cancelled, (await running.WaitAsync(Patience)).Status);
+        Assert.IsNull(scaffold.Debugger.CurrentStop);
+    }
+
+    [TestMethod]
+    public async Task RunAllAndRunFrom_ThroughNotebookOperations_AreNeverStopped()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "csharp";
+        scaffold.RegisterKernel(new CSharpKernel());
+        var first = scaffold.AddCell(source: "var a = 1;\nvar b = a + 41;");
+        var second = scaffold.AddCell(source: "var c = b;\nc");
+
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(first.Id, new[] { 2 });
+        scaffold.Debugger.SetBreakpoints(second.Id, new[] { 2 });
+        var everStopped = false;
+        scaffold.Debugger.Changed += () => everStopped |= scaffold.Debugger.CurrentStop is not null;
+
+        await scaffold.NotebookOps.ExecuteAllAsync().WaitAsync(Patience);
+        Assert.AreEqual("42", second.Outputs[^1].Content);
+
+        second.Outputs.Clear();
+        await scaffold.NotebookOps.ExecuteFromAsync(first.Id).WaitAsync(Patience);
+        Assert.AreEqual("42", second.Outputs[^1].Content);
+
+        Assert.IsFalse(everStopped);
+        Assert.IsNull(scaffold.Debugger.CurrentStop);
+    }
+
+    [TestMethod]
+    public async Task ACellRunThroughNotebookOperations_StillHasItsBreakpointsMovedPastItsMagicLines()
+    {
+        await using var host = new Verso.Extensions.ExtensionHost();
+        await host.LoadBuiltInExtensionsAsync();
+        await using var scaffold = new Verso.Scaffold(new NotebookModel(), host);
+        scaffold.InitializeSubsystems();
+        var kernel = new DefiningKernel();
+        scaffold.DefaultKernelId = kernel.LanguageId;
+        scaffold.RegisterKernel(kernel);
+
+        // The magic command takes the first line, so the kernel is given the function from "def".
+        var defining = scaffold.AddCell(source: "#!time\ndef f(x):\n    y = x * 2\n    return y");
+        var calling = scaffold.AddCell(source: "f(21)");
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(defining.Id, new[] { 3 });
+
+        // A dashboard tile's Run button runs the defining cell. That run may not stop, but the
+        // kernel now knows the cell's code, and where in the cell that code starts has to be
+        // known as well for the breakpoint to be found later.
+        kernel.StopAt = (defining.Id, 2);
+        await scaffold.NotebookOps.ExecuteCellAsync(defining.Id).WaitAsync(Patience);
+        Assert.IsNull(scaffold.Debugger.CurrentStop);
+
+        var running = Task.Run(() => scaffold.ExecuteCellAsync(calling.Id));
+        await WaitUntil(() => scaffold.Debugger.CurrentStop is not null);
+
+        CollectionAssert.AreEqual(new[] { 2 }, kernel.BreakpointsSeen);
+        Assert.AreEqual(defining.Id, scaffold.Debugger.CurrentStop!.Frames[0].CellId);
+        Assert.AreEqual(3, scaffold.Debugger.CurrentStop!.Frames[0].Line);
+
+        scaffold.Debugger.Resume(DebugResumeAction.Continue);
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Success, (await running.WaitAsync(Patience)).Status);
+    }
+
+    [TestMethod]
+    public async Task AFunctionDefinedThroughNotebookOperations_CanStillBeStoppedInByTheUsersRun()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "csharp";
+        scaffold.RegisterKernel(new CSharpKernel());
+        var defining = scaffold.AddCell(source: "int F(int x)\n{\n    var y = x * 2;\n    return y;\n}");
+        var calling = scaffold.AddCell(source: "F(21)");
+
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(defining.Id, new[] { 3 });
+
+        // A dashboard tile's Run button runs the defining cell. The run may not stop, but the C#
+        // kernel prepares a cell for stopping as it runs it, so it has to do that here as well.
+        await scaffold.NotebookOps.ExecuteCellAsync(defining.Id).WaitAsync(Patience);
+        Assert.IsNull(scaffold.Debugger.CurrentStop);
+
+        using var cts = new CancellationTokenSource();
+        var running = Task.Run(() => scaffold.ExecuteCellAsync(calling.Id, cts.Token));
+        await WaitUntil(() => scaffold.Debugger.CurrentStop is not null);
+
+        Assert.AreEqual(defining.Id, scaffold.Debugger.CurrentStop!.Frames[0].CellId);
+        Assert.AreEqual(3, scaffold.Debugger.CurrentStop!.Frames[0].Line);
+
+        scaffold.Debugger.Resume(DebugResumeAction.Continue);
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Success, (await running.WaitAsync(Patience)).Status);
+        Assert.AreEqual("42", calling.Outputs[^1].Content);
+    }
+
+    [TestMethod]
+    public async Task ACellCallingAFunctionWithABreakpoint_ThroughNotebookOperations_IsNotStoppedInIt()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "csharp";
+        scaffold.RegisterKernel(new CSharpKernel());
+        var defining = scaffold.AddCell(source: "int F(int x)\n{\n    var y = x * 2;\n    return y;\n}");
+        var calling = scaffold.AddCell(source: "F(21)");
+
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(defining.Id, new[] { 3 });
+        var everStopped = false;
+        scaffold.Debugger.Changed += () => everStopped |= scaffold.Debugger.CurrentStop is not null;
+
+        // The function carries its checks and has a breakpoint, and the run that calls it is one
+        // nobody could end.
+        Assert.AreEqual(
+            ExecutionResult.ExecutionStatus.Success,
+            (await scaffold.ExecuteCellAsync(defining.Id).WaitAsync(Patience)).Status);
+        await scaffold.NotebookOps.ExecuteCellAsync(calling.Id).WaitAsync(Patience);
+
+        Assert.IsFalse(everStopped);
+        Assert.AreEqual("42", calling.Outputs[^1].Content);
+    }
+
+    [TestMethod]
+    public async Task RunAllStartedByTheUser_StopsAtABreakpoint_AndCancellingEndsIt()
+    {
+        await using var scaffold = new Verso.Scaffold();
+        scaffold.DefaultKernelId = "csharp";
+        scaffold.RegisterKernel(new CSharpKernel());
+        var cell = scaffold.AddCell(source: "var a = 1;\nConsole.WriteLine(\"ran on\");");
+
+        scaffold.Debugger.Enabled = true;
+        scaffold.Debugger.SetBreakpoints(cell.Id, new[] { 2 });
+
+        using var cts = new CancellationTokenSource();
+        var running = Task.Run(() => scaffold.ExecuteAllAsync(cts.Token));
+        await WaitUntil(() => scaffold.Debugger.CurrentStop is not null);
+        Assert.AreEqual(cell.Id, scaffold.Debugger.CurrentStop!.Frames[0].CellId);
+
+        cts.Cancel();
+        var results = await running.WaitAsync(Patience);
+
+        Assert.AreEqual(ExecutionResult.ExecutionStatus.Cancelled, results.Single().Status);
+        Assert.IsNull(scaffold.Debugger.CurrentStop);
+        Assert.IsFalse(cell.Outputs.Any(o => o.Content.Contains("ran on")));
     }
 
     [TestMethod]
@@ -445,6 +692,73 @@ public sealed class NotebookDebuggerTests
             await session.StopAsync(new DebugStop(
                 DebugStopReason.Breakpoint,
                 new[] { new DebugFrame("", context.CellId, _lineInCode, Array.Empty<DebugVariable>()) }));
+            return Array.Empty<CellOutput>();
+        }
+
+        public Task<IReadOnlyList<Completion>> GetCompletionsAsync(string code, int cursorPosition)
+            => Task.FromResult<IReadOnlyList<Completion>>(Array.Empty<Completion>());
+
+        public Task<IReadOnlyList<Diagnostic>> GetDiagnosticsAsync(string code)
+            => Task.FromResult<IReadOnlyList<Diagnostic>>(Array.Empty<Diagnostic>());
+
+        public Task<HoverInfo?> GetHoverInfoAsync(string code, int cursorPosition)
+            => Task.FromResult<HoverInfo?>(null);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private static ExecutionPipeline BuildPipeline(ILanguageKernel kernel, NotebookDebugger debugger)
+    {
+        var magic = new PassThroughMagicCommand();
+        return new ExecutionPipeline(
+            new VariableStore(),
+            new Verso.Stubs.StubThemeContext(),
+            LayoutCapabilities.CellExecute,
+            new Verso.Stubs.StubExtensionHostContext(() => new[] { kernel }),
+            new NotebookMetadataContext(new NotebookModel()),
+            new Verso.Stubs.StubNotebookOperations(),
+            _ => kernel,
+            _ => Task.CompletedTask,
+            _ => kernel.LanguageId,
+            _ => 1,
+            name => name == magic.Name ? magic : null,
+            debugger: debugger);
+    }
+
+    /// <summary>
+    /// A kernel that, like one holding state between cells, can stop in a cell other than the one
+    /// running: once told where, a debugged run stops at that line of the code the named cell gave it.
+    /// </summary>
+    private sealed class DefiningKernel : ILanguageKernel, IDebuggableKernel
+    {
+        public (Guid Cell, int Line)? StopAt { get; set; }
+        public int[] BreakpointsSeen { get; private set; } = Array.Empty<int>();
+
+        public string ExtensionId => "com.test.defining";
+        public string Name => "Defining";
+        public string Version => "1.0.0";
+        public string? Author => null;
+        public string? Description => null;
+        public string LanguageId => "defining";
+        public string DisplayName => "Defining";
+        public IReadOnlyList<string> FileExtensions => Array.Empty<string>();
+
+        public Task OnLoadedAsync(IExtensionHostContext context) => Task.CompletedTask;
+        public Task OnUnloadedAsync() => Task.CompletedTask;
+        public Task InitializeAsync() => Task.CompletedTask;
+
+        public Task<IReadOnlyList<CellOutput>> ExecuteAsync(string code, IExecutionContext context)
+            => Task.FromResult<IReadOnlyList<CellOutput>>(Array.Empty<CellOutput>());
+
+        public async Task<IReadOnlyList<CellOutput>> DebugAsync(string code, IExecutionContext context, IDebugSession session)
+        {
+            if (StopAt is { } at)
+            {
+                BreakpointsSeen = session.GetBreakpoints(at.Cell).OrderBy(l => l).ToArray();
+                await session.StopAsync(new DebugStop(
+                    DebugStopReason.Breakpoint,
+                    new[] { new DebugFrame("f", at.Cell, at.Line, Array.Empty<DebugVariable>()) }));
+            }
             return Array.Empty<CellOutput>();
         }
 
