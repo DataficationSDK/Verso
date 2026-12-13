@@ -481,6 +481,12 @@
   <data name="Debug_Variables_Empty" xml:space="preserve">
     <value>No hay variables que mostrar para esta llamada.</value>
   </data>
+  <data name="Debug_Variables_ShowAll" xml:space="preserve">
+    <value>Mostrar todo el valor de {0}</value>
+  </data>
+  <data name="Debug_Variables_ShowLess" xml:space="preserve">
+    <value>Mostrar menos del valor de {0}</value>
+  </data>
   <data name="DiffPicker_Compare" xml:space="preserve">
     <value>Comparar</value>
   </data>

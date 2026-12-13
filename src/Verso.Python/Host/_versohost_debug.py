@@ -31,10 +31,11 @@ CELL_LIMIT = 200
 # rather than swallowed by the wait.
 WAIT_POLL_SECONDS = 0.05
 
-# What a stop reports is read by a person in a narrow panel, so it is kept short: a few
-# hundred names at most, each value cut to a line or two.
+# What a stop reports is read by a person in a narrow panel, which shows the start of a value
+# and the whole of it when asked. It is kept bounded all the same: a few hundred names at most,
+# each value cut at a length that still reads in one look.
 MAX_VARIABLES = 200
-MAX_VALUE_CHARS = 200
+MAX_VALUE_CHARS = 1000
 
 CONTINUE = "continue"
 STEP_OVER = "step_over"

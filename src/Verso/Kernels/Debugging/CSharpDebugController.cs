@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Globalization;
+using System.Text;
 using Verso.Abstractions;
 
 namespace Verso.Kernels.Debugging;
@@ -15,7 +16,11 @@ internal sealed class CSharpDebugController
     private const int SteppingOver = 2;
     private const int SteppingOut = 3;
 
-    private const int MaxValueLength = 200;
+    // What a stop reports is read in a narrow panel, which shows the start of a value and the
+    // whole of it when asked. A value longer than this is cut, and a collection is shown from its
+    // first items, so a stop in a cell holding a great deal of data stays quick to describe.
+    private const int MaxValueLength = 1000;
+    private const int MaxItemsShown = 20;
 
     /// <summary>
     /// Stands in for the controller of a kernel that has been disposed. It never has a run, so
@@ -281,9 +286,10 @@ internal sealed class CSharpDebugController
     }
 
     /// <summary>
-    /// A short rendering of a value that leaves the value as it found it. A sequence that has not
-    /// been run yet is named rather than counted, because counting it would run it, and for a
-    /// sequence that can only be read once that would take its contents away from the cell.
+    /// A rendering of a value that leaves the value as it found it. A sequence that has not been
+    /// run yet is named rather than counted, because counting it would run it, and for a sequence
+    /// that can only be read once that would take its contents away from the cell. A collection
+    /// that already holds its items is shown from the first of them.
     /// </summary>
     internal static string DescribeValue(object? value)
     {
@@ -291,23 +297,90 @@ internal sealed class CSharpDebugController
 
         try
         {
-            var text = value switch
-            {
-                string s => "\"" + s + "\"",
-                bool b => b ? "true" : "false",
-                char c => "'" + c + "'",
-                IFormattable formattable => formattable.ToString(null, CultureInfo.CurrentCulture),
-                ICollection collection => "Count = " + collection.Count.ToString(CultureInfo.CurrentCulture),
-                IEnumerable => "{" + value.GetType().Name + "}",
-                Delegate => "{" + value.GetType().Name + "}",
-                _ => value.ToString() ?? "",
-            };
-
+            var text = Render(value, withItems: true);
             return text.Length > MaxValueLength ? text[..(MaxValueLength - 3)] + "..." : text;
         }
         catch
         {
             return "{" + value.GetType().Name + "}";
         }
+    }
+
+    private static string Render(object value, bool withItems)
+    {
+        return value switch
+        {
+            string s => "\"" + s + "\"",
+            bool b => b ? "true" : "false",
+            char c => "'" + c + "'",
+            IFormattable formattable => formattable.ToString(null, CultureInfo.CurrentCulture),
+            ICollection collection => DescribeCollection(collection, withItems),
+            IEnumerable => "{" + value.GetType().Name + "}",
+            Delegate => "{" + value.GetType().Name + "}",
+            _ => value.ToString() ?? "",
+        };
+    }
+
+    /// <summary>
+    /// A collection's size, followed by its first items when reading them runs none of the cell's
+    /// code. An array or a collection from the framework hands its items over as they are. A
+    /// collection type the cell or a package wrote may do anything when it is read, so only its
+    /// size is shown.
+    /// </summary>
+    private static string DescribeCollection(ICollection collection, bool withItems)
+    {
+        var count = collection.Count;
+        var size = "Count = " + count.ToString(CultureInfo.CurrentCulture);
+        if (!withItems || count == 0 || !HandsItsItemsOver(collection.GetType())) return size;
+
+        var text = new StringBuilder(size).Append(" { ");
+        var shown = 0;
+        try
+        {
+            foreach (var item in collection)
+            {
+                if (shown > 0) text.Append(", ");
+                if (shown == MaxItemsShown || text.Length >= MaxValueLength)
+                {
+                    text.Append("...");
+                    break;
+                }
+
+                text.Append(DescribeItem(item));
+                shown++;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // Another thread of the cell changed the collection while it was being read.
+            return size;
+        }
+
+        return text.Append(" }").ToString();
+    }
+
+    // An item is shown the way a value is, except that a collection inside a collection is only
+    // sized. One level is what fits on the few lines a value is given.
+    private static string DescribeItem(object? item)
+    {
+        if (item is null) return "null";
+
+        try
+        {
+            return Render(item, withItems: false);
+        }
+        catch
+        {
+            return "{" + item.GetType().Name + "}";
+        }
+    }
+
+    private static bool HandsItsItemsOver(Type type)
+    {
+        if (type.IsArray) return true;
+
+        var assembly = type.Assembly.GetName().Name;
+        return assembly is not null
+            && (assembly == "System.Private.CoreLib" || assembly.StartsWith("System.", StringComparison.Ordinal));
     }
 }

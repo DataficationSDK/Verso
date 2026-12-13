@@ -800,7 +800,7 @@ A stop is `DebugStop(Reason, Frames)`. `Reason` is `DebugStopReason.Breakpoint` 
 - `Name` is the function's name as the user would recognize it, and empty for code that sits outside any function, which the host presents as the cell itself.
 - `CellId` is the cell the frame's code belongs to, which need not be the cell that is running: a function defined in one cell and called from another reports the cell that defined it. `null` when the code is in no cell.
 - `Line` counts from 1 in the code the kernel was given for that cell, or is 0 when unknown.
-- `Variables` is what is in scope, as `DebugVariable(Name, TypeName, Value)` with the value already reduced to short text. A kernel that can only inspect the innermost frame leaves the others empty.
+- `Variables` is what is in scope, as `DebugVariable(Name, TypeName, Value)` with the value already reduced to text of a bounded length. The panel shows its first lines and the whole of it on request, so a value of up to a thousand characters or so is read comfortably, and anything longer is better cut by the kernel. A kernel that can only inspect the innermost frame leaves the others empty.
 
 `StopAsync` answers with a `DebugResumeAction`:
 

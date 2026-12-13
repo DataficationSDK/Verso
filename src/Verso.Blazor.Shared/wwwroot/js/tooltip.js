@@ -19,6 +19,14 @@
  * therefore costs one wait rather than one per button. Groups are marked with
  * data-verso-tip-group; without one, an element's parent is its group.
  *
+ * A row that shows the start of a value uses the same mechanism to show the rest of
+ * it. It adds data-verso-tip-kind="value", which changes two things: the tooltip is
+ * laid out for a value instead of a sentence, and it appears only while the row is
+ * cutting something short, so a row that already shows everything says nothing twice.
+ *
+ *     <tr data-verso-tip="total · decimal" data-verso-tip-desc="54.00"
+ *         data-verso-tip-kind="value">
+ *
  * There is no .NET interop here. Everything is delegated from the document, so
  * markup rendered by Blazor, by a custom layout, or by an extension all behave
  * the same, and re-rendering a control does not need to re-register anything.
@@ -83,6 +91,17 @@ window.versoTooltip = (() => {
         return el.scrollWidth <= el.clientWidth;
     }
 
+    /**
+     * Whether an element, or anything inside it, is showing less than it holds: text
+     * cut with an ellipsis, or lines hidden by a line limit. A pixel of slack keeps
+     * rounding at fractional zoom levels from counting as cut.
+     */
+    function cutsSomethingShort(el) {
+        const parts = [el, ...el.querySelectorAll('*')];
+        return parts.some(part => part.clientWidth > 0
+            && (part.scrollWidth > part.clientWidth + 1 || part.scrollHeight > part.clientHeight + 1));
+    }
+
     function targetFrom(node) {
         if (!node || typeof node.closest !== 'function') return null;
         const el = node.closest('[data-verso-tip]');
@@ -97,6 +116,10 @@ window.versoTooltip = (() => {
         const name = el.getAttribute('data-verso-tip');
         if (!name) return null;
 
+        if (el.getAttribute('data-verso-tip-kind') === 'value') {
+            return cutsSomethingShort(el) ? el : null;
+        }
+
         return repeatsVisibleText(el, name, el.getAttribute('data-verso-tip-desc'))
             ? null
             : el;
@@ -107,6 +130,7 @@ window.versoTooltip = (() => {
         const name = el.getAttribute('data-verso-tip') || '';
         const desc = el.getAttribute('data-verso-tip-desc') || '';
         t.textContent = '';
+        t.classList.toggle('verso-tooltip--value', el.getAttribute('data-verso-tip-kind') === 'value');
 
         const nameEl = document.createElement('div');
         nameEl.className = 'verso-tooltip-name';

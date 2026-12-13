@@ -408,6 +408,55 @@ public sealed class CellDebuggingTests : MotusTestBase
             "(() => { const ed = " + EditorFor(cellIndex) + "; const model = ed.getModel(); "
             + script + " return { done: true }; })()");
 
+    [TestMethod]
+    public async Task ALongValue_IsShownInFullOnHover_AndOpensInPlace()
+    {
+        var cell = string.Join("\n",
+            "var sentence = string.Join(\" \", Enumerable.Repeat(\"the quick brown fox\", 12));",
+            "var numbers = Enumerable.Range(1, 30).ToArray();",
+            "sentence.Length");
+        var notebook = _scratch.Write("values.verso", Notebooks.VersoWithSources(cell, "1 + 1"));
+        await Page.GotoAsync(s_server.UrlFor(notebook));
+        await Page.WaitForFunctionAsync<bool>(
+            "document.querySelectorAll('.verso-cell .monaco-editor').length >= 2 && !!window.monaco",
+            timeout: 60_000);
+        await DebugToggle.WaitForAsync(ElementState.Visible, timeout: UiTimeoutMs);
+
+        await TurnDebuggingOnAsync();
+        await ClickMarginAsync(cellIndex: 0, line: 3);
+        await WaitForTextAsync(".verso-debug-breakpoint-row", "Cell 1, line 3");
+        await RunCellAsync(0);
+        await WaitForTextAsync(".verso-debug-status", "Stopped at a breakpoint", RunTimeoutMs);
+
+        // A collection is shown from its first items, and the row keeps to a few lines of it.
+        const string row = "Array.from(document.querySelectorAll('.verso-debug-variable')).find(r => r.children[0].innerText.trim() === 'sentence')";
+        const string value = "(" + row + ").querySelector('.verso-debug-value')";
+        CollectionAssert.Contains(
+            (await VariablesAsync()).Select(v => v.Length > 34 ? v[..34] : v).ToArray(),
+            "numbers int[] Count = 30 { 1, 2, 3");
+        await WaitForAsync(value + ".scrollHeight > " + value + ".clientHeight + 1", "the long value to be cut to its first lines");
+
+        // Resting the pointer on the row shows the rest of it.
+        var at = await Page.EvaluateAsync<JsonElement>(
+            "(() => { const box = (" + row + ").children[2].getBoundingClientRect(); return { x: box.left + 12, y: box.top + 10 }; })()");
+        await Page.Mouse.MoveAsync(at.GetProperty("x").GetDouble() - 400, at.GetProperty("y").GetDouble());
+        await Page.Mouse.MoveAsync(at.GetProperty("x").GetDouble(), at.GetProperty("y").GetDouble());
+        await WaitForAsync(
+            "window.versoTooltip.state().shown && document.getElementById('verso-tooltip').innerText.trim().endsWith('brown fox\"')",
+            "the whole value to be shown beside the row");
+
+        // The button beside the value opens it in place, where it can be read without a pointer.
+        await Page.EvaluateAsync<bool>("(() => { (" + row + ").querySelector('.verso-debug-value-toggle').click(); return true; })()");
+        await WaitForAsync(
+            "(" + row + ").classList.contains('verso-debug-variable--open')"
+            + " && (" + row + ").querySelector('.verso-debug-value-toggle').getAttribute('aria-expanded') === 'true'"
+            + " && getComputedStyle(" + value + ").display === 'block' && " + value + ".clientHeight > 100",
+            "the row to show the value past its first three lines");
+
+        await ControlAsync("Continue");
+        await WaitForCellStatusAsync(0, "success");
+    }
+
     private ILocator DebugToggle => Page.Locator("button.verso-toolbar-toggle[aria-label='Debug']");
 
     private async Task OpenAsync()

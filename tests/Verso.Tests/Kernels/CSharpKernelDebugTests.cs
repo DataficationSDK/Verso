@@ -714,11 +714,71 @@ public sealed class CSharpKernelDebugTests
     [TestMethod]
     public void Values_AreDescribedBriefly()
     {
-        Assert.AreEqual("null", Verso.Kernels.Debugging.CSharpDebugController.DescribeValue(null));
-        Assert.AreEqual("\"hi\"", Verso.Kernels.Debugging.CSharpDebugController.DescribeValue("hi"));
-        Assert.AreEqual("true", Verso.Kernels.Debugging.CSharpDebugController.DescribeValue(true));
-        Assert.AreEqual("Count = 3", Verso.Kernels.Debugging.CSharpDebugController.DescribeValue(new[] { 1, 2, 3 }));
-        Assert.AreEqual(200, Verso.Kernels.Debugging.CSharpDebugController.DescribeValue(new string('x', 500)).Length);
+        Assert.AreEqual("null", Describe(null));
+        Assert.AreEqual("\"hi\"", Describe("hi"));
+        Assert.AreEqual("true", Describe(true));
+        Assert.AreEqual(1000, Describe(new string('x', 5000)).Length);
+        StringAssert.EndsWith(Describe(new string('x', 5000)), "...");
+    }
+
+    [TestMethod]
+    public void ACollection_IsShownFromItsFirstItems()
+    {
+        Assert.AreEqual("Count = 3 { 1, 2, 3 }", Describe(new[] { 1, 2, 3 }));
+        Assert.AreEqual("Count = 2 { \"a\", null }", Describe(new List<string?> { "a", null }));
+        Assert.AreEqual("Count = 1 { [a, 1] }", Describe(new Dictionary<string, int> { ["a"] = 1 }));
+        Assert.AreEqual("Count = 0", Describe(Array.Empty<int>()));
+
+        // One level: a collection inside a collection is sized and not opened.
+        Assert.AreEqual("Count = 2 { Count = 2, Count = 0 }", Describe(new[] { new[] { 1, 2 }, Array.Empty<int>() }));
+
+        var many = Describe(Enumerable.Range(1, 500).ToArray());
+        StringAssert.StartsWith(many, "Count = 500 { 1, 2, 3, ");
+        StringAssert.EndsWith(many, ", 20, ... }");
+    }
+
+    [TestMethod]
+    public void ACollectionTypeTheCellWrote_IsSizedAndNotRead()
+    {
+        var bag = new CountingBag();
+
+        Assert.AreEqual("Count = 2", Describe(bag));
+        Assert.AreEqual(0, bag.TimesRead, "Reading a collection the cell wrote runs the cell's code.");
+    }
+
+    [TestMethod]
+    public void ACollectionChangedWhileItIsRead_IsStillSized()
+    {
+        // A framework collection whose items fail to be read the way they do when another
+        // thread adds to the collection part way through.
+        var collection = new System.Collections.ObjectModel.Collection<int>(new FailsWhenRead());
+
+        Assert.AreEqual("Count = 3", Describe(collection));
+    }
+
+    private static string Describe(object? value) => Verso.Kernels.Debugging.CSharpDebugController.DescribeValue(value);
+
+    private sealed class CountingBag : System.Collections.ICollection
+    {
+        public int TimesRead { get; private set; }
+        public int Count => 2;
+        public bool IsSynchronized => false;
+        public object SyncRoot => this;
+        public void CopyTo(Array array, int index) => TimesRead++;
+
+        public System.Collections.IEnumerator GetEnumerator()
+        {
+            TimesRead++;
+            return new[] { 1, 2 }.GetEnumerator();
+        }
+    }
+
+    private sealed class FailsWhenRead : List<int>, IList<int>
+    {
+        public FailsWhenRead() : base(new[] { 1, 2, 3 }) { }
+
+        IEnumerator<int> IEnumerable<int>.GetEnumerator()
+            => throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
     }
 
     private static DebugVariable Variable(DebugStop stop, string name)
