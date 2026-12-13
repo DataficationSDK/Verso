@@ -7,6 +7,7 @@ using Microsoft.FSharp.Core;
 using System.Reflection;
 using Verso.Abstractions;
 using Verso.FSharp.Helpers;
+using Verso.FSharp.Kernel.Debugging;
 using Verso.FSharp.NuGet;
 
 using FcsDiagnostic = FSharp.Compiler.Diagnostics.FSharpDiagnostic;
@@ -19,7 +20,7 @@ namespace Verso.FSharp.Kernel;
 /// Powered by FSharp.Compiler.Service (<c>FsiEvaluationSession</c>).
 /// </summary>
 [VersoExtension]
-public sealed class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanticTokenProvider
+public sealed partial class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanticTokenProvider, IDebuggableKernel
 {
     private const string VirtualFileName = "/verso/notebook.fsx";
 
@@ -36,6 +37,7 @@ public sealed class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanti
     private FSharpProjectContext? _projectContext;
     private NuGetReferenceProcessor? _nugetProcessor;
     private ScriptDirectiveProcessor? _scriptDirectiveProcessor;
+    private FSharpDebugController? _debug;
     private bool _variablesInjected;
     private bool _parametersInjected;
     private bool _initialized;
@@ -205,7 +207,22 @@ public sealed class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanti
         _initialized = true;
     }
 
-    public async Task<IReadOnlyList<CellOutput>> ExecuteAsync(string code, IExecutionContext context)
+    public Task<IReadOnlyList<CellOutput>> ExecuteAsync(string code, IExecutionContext context)
+        => ExecuteCoreAsync(code, context, session: null);
+
+    /// <summary>
+    /// Runs a cell so that it stops at breakpoints and can be stepped. The cell is run with a check
+    /// ahead of each statement, and is otherwise run exactly as <see cref="ExecuteAsync"/> runs it.
+    /// A function can be stepped into when the cell that defined it was run this way too.
+    /// </summary>
+    public Task<IReadOnlyList<CellOutput>> DebugAsync(string code, IExecutionContext context, IDebugSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        return ExecuteCoreAsync(code, context, session);
+    }
+
+    private async Task<IReadOnlyList<CellOutput>> ExecuteCoreAsync(
+        string code, IExecutionContext context, IDebugSession? session)
     {
         ThrowIfDisposed();
         EnsureInitialized();
@@ -217,6 +234,10 @@ public sealed class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanti
         // lock it took and not the one the restarted kernel runs its cells under.
         var executionLock = _executionLock;
         await executionLock.WaitAsync(context.CancellationToken).ConfigureAwait(false);
+
+        // Set only for a debugged run, which stays open until the cell's own code, a task or async
+        // value it returned included, has finished.
+        FSharpDebugController? debug = null;
         try
         {
             // Inject variables on first execution
@@ -295,7 +316,19 @@ public sealed class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanti
                     StringComparer.OrdinalIgnoreCase);
             }
 
-            var result = _sessionManager!.EvalInteraction(processedCode, context.CancellationToken, context);
+            FsiSessionManager.EvalResult result;
+            DebugConsole? debugConsole = null;
+            if (session is null)
+            {
+                result = _sessionManager!.EvalInteraction(processedCode, context.CancellationToken, context);
+            }
+            else
+            {
+                debug = _debug ??= new FSharpDebugController();
+                debugConsole = new DebugConsole(context);
+                result = await RunPausableAsync(code, processedCode, context, session, debugConsole, debug)
+                    .ConfigureAwait(false);
+            }
 
             // --- Detect newly loaded assemblies (FSI-native NuGet path) ---
             if (preEvalAssemblies is not null)
@@ -317,21 +350,30 @@ public sealed class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanti
             // Unit-returning expressions (printfn, Console.Write, etc.) are also suppressed.
             var (_, hasTrailingExpression, itIsUnit) = ParseFsiOutput(result.FsiOutput);
 
-            // 2. Console.Out capture
-            if (!string.IsNullOrEmpty(result.ConsoleOutput))
+            if (debugConsole is not null)
             {
-                var consoleCell = new CellOutput("text/plain", result.ConsoleOutput);
-                await context.WriteOutputAsync(consoleCell).ConfigureAwait(false);
-                outputs.Add(consoleCell);
+                // The same two outputs, in the same order, as the two steps below write. A debugged
+                // run that stopped has shown them already and brings them up to date instead.
+                await debugConsole.FinishAsync(outputs).ConfigureAwait(false);
             }
-
-            // 3. Console.Error capture. Recorded by channel rather than as a failure; the
-            // compilation and exception paths below are what decide whether the cell failed.
-            if (!string.IsNullOrEmpty(result.ConsoleError))
+            else
             {
-                var errCell = CellOutput.Stderr(result.ConsoleError);
-                await context.WriteOutputAsync(errCell).ConfigureAwait(false);
-                outputs.Add(errCell);
+                // 2. Console.Out capture
+                if (!string.IsNullOrEmpty(result.ConsoleOutput))
+                {
+                    var consoleCell = new CellOutput("text/plain", result.ConsoleOutput);
+                    await context.WriteOutputAsync(consoleCell).ConfigureAwait(false);
+                    outputs.Add(consoleCell);
+                }
+
+                // 3. Console.Error capture. Recorded by channel rather than as a failure; the
+                // compilation and exception paths below are what decide whether the cell failed.
+                if (!string.IsNullOrEmpty(result.ConsoleError))
+                {
+                    var errCell = CellOutput.Stderr(result.ConsoleError);
+                    await context.WriteOutputAsync(errCell).ConfigureAwait(false);
+                    outputs.Add(errCell);
+                }
             }
 
             // 4. Compilation errors
@@ -360,6 +402,10 @@ public sealed class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanti
                 // Attempt to resolve async values
                 var resolved = await FSharpValueFormatter.ResolveAsyncValue(
                     result.ResultValue, context.CancellationToken).ConfigureAwait(false);
+
+                // A task or async value the cell returned has now run. What follows formats the
+                // value, which is not the cell's own code and is not stopped in.
+                debug?.EndRun();
 
                 if (resolved is not null)
                 {
@@ -443,6 +489,7 @@ public sealed class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanti
         }
         finally
         {
+            debug?.EndRun();
             executionLock.Release();
         }
     }
@@ -681,6 +728,11 @@ public sealed class FSharpKernel : ILanguageKernel, IExtensionSettings, ISemanti
         _scriptDirectiveProcessor = null;
         _variablesInjected = false;
         _parametersInjected = false;
+
+        // Code compiled for debugging can outlive the kernel on a thread of its own, and from here
+        // on runs straight through.
+        _debug?.Release();
+        _debug = null;
 
         // A cell that is still running holds the lock and will let go of it when it ends. Disposing
         // it underneath that cell would make letting go throw, so it is only disposed when free.

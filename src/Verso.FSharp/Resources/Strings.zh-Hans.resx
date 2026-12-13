@@ -58,6 +58,18 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
+  <data name="Debug_FSharp_CellLoadsCode" xml:space="preserve">
+    <value>此单元格加载了脚本或引用，调试暂时无法为此做好准备，因此它在运行时没有在断点处停止。</value>
+  </data>
+  <data name="Debug_FSharp_CellNotPausable" xml:space="preserve">
+    <value>无法为此单元格做好调试准备，因此它在运行时没有在断点处停止。</value>
+  </data>
+  <data name="Debug_FSharp_HostUnsupported" xml:space="preserve">
+    <value>此主机不支持调试 F# 单元格，因此此单元格在运行时没有在断点处停止。</value>
+  </data>
+  <data name="Debug_FSharp_NoVariables" xml:space="preserve">
+    <value>无法为此单元格的变量做好调试准备，因此它会在断点处停止，但不会显示这些变量。</value>
+  </data>
   <data name="Extension_Description" xml:space="preserve">
     <value>适用于 Verso 笔记本的 F# Interactive 语言内核扩展。</value>
   </data>

@@ -1,12 +1,15 @@
+using FSharp.Compiler.CodeAnalysis;
 using Microsoft.FSharp.Core;
 using Verso.Abstractions;
+using Verso.FSharp.Kernel.Debugging;
 using static FSharp.Compiler.Interactive.Shell;
 
 namespace Verso.FSharp.Kernel;
 
 /// <summary>
 /// Wraps <see cref="FsiEvaluationSession"/> and contains all FCS interop.
-/// Callers see only .NET types -- no F# compiler types leak out.
+/// Callers see only .NET types, apart from the parse and check results of
+/// <see cref="ParseAndCheckInteraction"/>, which the debugger reads to prepare a cell.
 /// </summary>
 internal sealed class FsiSessionManager : IDisposable
 {
@@ -14,6 +17,7 @@ internal sealed class FsiSessionManager : IDisposable
     private StringWriter? _fsiOut;
     private StringWriter? _fsiErr;
     private string[]? _resolvedArgs;
+    private bool? _debugProbesReachable;
     private bool _disposed;
 
     /// <summary>
@@ -151,6 +155,34 @@ internal sealed class FsiSessionManager : IDisposable
     /// </summary>
     public EvalResult EvalInteraction(string code, CancellationToken ct, IExecutionContext? inputContext = null)
     {
+        var consoleOutWriter = new StringWriter();
+        var consoleErrWriter = new StringWriter();
+        return EvalInteractionCore(
+            code, ct, inputContext,
+            consoleOutWriter, consoleOutWriter, consoleErrWriter, consoleErrWriter, GetOutput);
+    }
+
+    /// <summary>
+    /// Evaluates an F# interaction as <see cref="EvalInteraction(string, CancellationToken, IExecutionContext?)"/>
+    /// does, writing the cell's console streams to writers the caller owns, so that what the cell
+    /// has printed can be read while it is stopped at a breakpoint.
+    /// </summary>
+    public EvalResult EvalInteraction(
+        string code, CancellationToken ct, IExecutionContext inputContext,
+        CellConsoleWriter consoleOut, CellConsoleWriter consoleError)
+    {
+        return EvalInteractionCore(
+            code, ct, inputContext,
+            consoleOut, consoleOut.Shared, consoleError, consoleError.Shared,
+            writer => NullIfEmpty(((CellConsoleWriter)writer).ReadWhileRunning()));
+    }
+
+    private EvalResult EvalInteractionCore(
+        string code, CancellationToken ct, IExecutionContext? inputContext,
+        StringWriter consoleOutWriter, TextWriter consoleOutTarget,
+        StringWriter consoleErrWriter, TextWriter consoleErrTarget,
+        Func<StringWriter, string?> readConsole)
+    {
         EnsureSession();
 
         // Reset FSI output buffers
@@ -161,13 +193,11 @@ internal sealed class FsiSessionManager : IDisposable
         var originalOut = Console.Out;
         var originalErr = Console.Error;
         var originalIn = Console.In;
-        var consoleOutWriter = new StringWriter();
-        var consoleErrWriter = new StringWriter();
 
         try
         {
-            Console.SetOut(consoleOutWriter);
-            Console.SetError(consoleErrWriter);
+            Console.SetOut(consoleOutTarget);
+            Console.SetError(consoleErrTarget);
 
             // Console.ReadLine() asks the front end for a line rather than reading the process's
             // own standard input, which in the VS Code host is the protocol stream.
@@ -196,8 +226,8 @@ internal sealed class FsiSessionManager : IDisposable
                 return new EvalResult(
                     FsiOutput: GetOutput(_fsiOut),
                     FsiError: GetOutput(_fsiErr),
-                    ConsoleOutput: GetOutput(consoleOutWriter),
-                    ConsoleError: GetOutput(consoleErrWriter),
+                    ConsoleOutput: readConsole(consoleOutWriter),
+                    ConsoleError: readConsole(consoleErrWriter),
                     HasCompilationErrors: true,
                     CompilationErrorText: errorText,
                     ResultValue: null);
@@ -230,8 +260,8 @@ internal sealed class FsiSessionManager : IDisposable
                 return new EvalResult(
                     FsiOutput: GetOutput(_fsiOut),
                     FsiError: GetOutput(_fsiErr),
-                    ConsoleOutput: GetOutput(consoleOutWriter),
-                    ConsoleError: GetOutput(consoleErrWriter),
+                    ConsoleOutput: readConsole(consoleOutWriter),
+                    ConsoleError: readConsole(consoleErrWriter),
                     HasCompilationErrors: false,
                     CompilationErrorText: null,
                     ResultValue: exception);
@@ -240,8 +270,8 @@ internal sealed class FsiSessionManager : IDisposable
             return new EvalResult(
                 FsiOutput: GetOutput(_fsiOut),
                 FsiError: GetOutput(_fsiErr),
-                ConsoleOutput: GetOutput(consoleOutWriter),
-                ConsoleError: GetOutput(consoleErrWriter),
+                ConsoleOutput: readConsole(consoleOutWriter),
+                ConsoleError: readConsole(consoleErrWriter),
                 HasCompilationErrors: false,
                 CompilationErrorText: null,
                 ResultValue: resultValue);
@@ -274,6 +304,16 @@ internal sealed class FsiSessionManager : IDisposable
     }
 
     /// <summary>
+    /// Returns the names of all bound values in the session, those that hold null (such as
+    /// <c>None</c> and <c>()</c>) included.
+    /// </summary>
+    public List<string> GetBoundValueNames()
+    {
+        EnsureSession();
+        return _session!.GetBoundValues().Select(bv => bv.Name).ToList();
+    }
+
+    /// <summary>
     /// Injects a CLR object as a bound value into the FSI session.
     /// </summary>
     public void AddBoundValue(string name, object value)
@@ -293,6 +333,52 @@ internal sealed class FsiSessionManager : IDisposable
         _fsiErr!.GetStringBuilder().Clear();
 
         _session!.EvalInteractionNonThrowing(code, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Parses and type-checks code as the next interaction of this session would be, without
+    /// running it. Nothing it is given is kept: no bindings, no change to the session's state.
+    /// </summary>
+    /// <remarks>
+    /// Code containing a <c>#r "nuget:"</c> directive must not be passed here, because checking it
+    /// can resolve the package.
+    /// </remarks>
+    public (FSharpParseFileResults Parse, FSharpCheckFileResults Check) ParseAndCheckInteraction(string code)
+    {
+        EnsureSession();
+        var (parse, check, _) = _session!.ParseAndCheckInteraction(code, null).ToValueTuple();
+        return (parse, check);
+    }
+
+    /// <summary>
+    /// Makes the checks a debugged F# cell calls reachable from the session's code. Done once per
+    /// session, the first time a cell is prepared for debugging.
+    /// </summary>
+    /// <returns>
+    /// Whether the code F# Interactive compiles reaches this kernel's own copy of
+    /// <see cref="FSharpCellProbes"/>. It does not when a host has loaded the kernel somewhere F#
+    /// Interactive cannot see it, and then no cell can be prepared.
+    /// </returns>
+    public bool EnsureDebugProbes()
+    {
+        EnsureSession();
+        if (_debugProbesReachable is { } known)
+            return known;
+
+        var location = typeof(FSharpCellProbes).Assembly.Location;
+        var reachable = false;
+        if (!string.IsNullOrEmpty(location) && !location.Contains('"'))
+        {
+            EvalSilent($"#r @\"{location}\"");
+
+            // Bound to a pattern with no name, so the session gains no value and `it` is untouched.
+            var token = Guid.NewGuid().ToString("N");
+            EvalSilent($"let () = global.Verso.FSharp.Kernel.Debugging.FSharpCellProbes.Acknowledge(\"{token}\")");
+            reachable = FSharpCellProbes.WasAcknowledged(token);
+        }
+
+        _debugProbesReachable = reachable;
+        return reachable;
     }
 
     public void Dispose()
@@ -325,4 +411,6 @@ internal sealed class FsiSessionManager : IDisposable
         var text = writer.ToString();
         return string.IsNullOrEmpty(text) ? null : text;
     }
+
+    private static string? NullIfEmpty(string text) => string.IsNullOrEmpty(text) ? null : text;
 }

@@ -58,6 +58,18 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
+  <data name="Debug_FSharp_CellLoadsCode" xml:space="preserve">
+    <value>Esta celda carga un script o una referencia, algo que la depuración aún no puede preparar, así que se ejecutó sin detenerse en sus puntos de interrupción.</value>
+  </data>
+  <data name="Debug_FSharp_CellNotPausable" xml:space="preserve">
+    <value>No se pudo preparar esta celda para la depuración, así que se ejecutó sin detenerse en sus puntos de interrupción.</value>
+  </data>
+  <data name="Debug_FSharp_HostUnsupported" xml:space="preserve">
+    <value>La depuración de celdas de F# no está disponible en este host, así que esta celda se ejecutó sin detenerse en sus puntos de interrupción.</value>
+  </data>
+  <data name="Debug_FSharp_NoVariables" xml:space="preserve">
+    <value>No se pudieron preparar las variables de esta celda para la depuración, así que se detiene en sus puntos de interrupción sin mostrarlas.</value>
+  </data>
   <data name="Extension_Description" xml:space="preserve">
     <value>Extensión del kernel de lenguaje F# Interactive para los cuadernos de Verso.</value>
   </data>
