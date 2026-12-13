@@ -40,6 +40,8 @@ public sealed class RepositoryCellsTests
             report.AddRange(harness.Refused.Select(r => "refused " + r));
         }
 
+        Console.WriteLine($"{cellCount} cells in {notebooks.Count} notebooks: {prepared} prepared, " +
+            $"{report.Count(r => r.StartsWith("refused", StringComparison.Ordinal))} refused, {stops} stops.");
         Assert.IsTrue(cellCount >= 30, $"Only {cellCount} cells were found.");
 
         // Most of them have something to stop at; the rest only declare types or do not compile

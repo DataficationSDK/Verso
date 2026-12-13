@@ -1461,12 +1461,16 @@ public sealed class FSharpKernelDebugTests
         Assert.AreEqual("true", FSharpValueDescriber.Describe(true));
         Assert.AreEqual("'c'", FSharpValueDescriber.Describe('c'));
         Assert.AreEqual("[|1; 2; 3|]", FSharpValueDescriber.Describe(new[] { 1, 2, 3 }));
-        Assert.AreEqual(200, FSharpValueDescriber.Describe(new string('x', 500)).Length);
+        // Cut at the same length as the other kernels' values, and before quoting.
+        Assert.AreEqual(1000, FSharpValueDescriber.Describe(new string('x', 5000)).Length);
         Assert.AreEqual("Some 5", FSharpValueDescriber.Describe(Microsoft.FSharp.Core.FSharpOption<int>.Some(5)));
 
         // A long F# list: its head, never its length, which would walk all of it.
         var list = Microsoft.FSharp.Collections.ListModule.OfSeq(Enumerable.Range(1, 1_000_000));
-        Assert.AreEqual("[1; 2; 3; 4; 5; 6; 7; 8; 9; 10; ...]", FSharpValueDescriber.Describe(list));
+        // The first twenty items, as the other kernels show.
+        Assert.AreEqual(
+            "[" + string.Join("; ", Enumerable.Range(1, 20)) + "; ...]",
+            FSharpValueDescriber.Describe(list));
 
         var map = Microsoft.FSharp.Collections.MapModule.OfSeq(new[] { Tuple.Create(1, "a"), Tuple.Create(2, "b") });
         Assert.AreEqual("map [(1, \"a\"); (2, \"b\")]", FSharpValueDescriber.Describe(map));
@@ -1476,6 +1480,27 @@ public sealed class FSharpKernelDebugTests
         var lazyValue = new Lazy<int>(() => { forced = true; return 1; });
         FSharpValueDescriber.Describe(lazyValue);
         Assert.IsFalse(forced);
+    }
+
+    [TestMethod]
+    public async Task AnFSharpStructure_ShowsItsCasesAndNone_AtEveryDepth()
+    {
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 6);
+
+        AssertNoError(await _kernel.DebugAsync(
+            Cell(
+                "type Tree = Leaf | Node of Tree * int",
+                "type Link = { Next: int option; Value: int }",
+                "let tree = Node (Node (Leaf, 1), 2)",
+                "let link = { Next = None; Value = 1 }",
+                "let pair = (None : string option), Some 3",
+                "link.Value"),
+            context, session));
+
+        Assert.AreEqual("Node (Node (Leaf, 1), 2)", Variable(session.Stops[0], "tree").Value);
+        Assert.AreEqual("{ Next = None; Value = 1 }", Variable(session.Stops[0], "link").Value);
+        Assert.AreEqual("(None, Some 3)", Variable(session.Stops[0], "pair").Value);
     }
 
     private static string LinesIn(string? stackTrace)

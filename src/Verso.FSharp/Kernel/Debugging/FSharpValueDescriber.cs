@@ -27,8 +27,10 @@ namespace Verso.FSharp.Kernel.Debugging;
 /// </remarks>
 internal static class FSharpValueDescriber
 {
-    private const int MaxLength = 200;
-    private const int MaxItems = 10;
+    // The same limits as the other kernels' values: the Debug panel shows a value's first lines
+    // and the whole of it when pointed at.
+    private const int MaxLength = 1000;
+    private const int MaxItems = 20;
     private const int MaxFields = 5;
     private const int MaxDepth = 2;
 
@@ -113,29 +115,34 @@ internal static class FSharpValueDescriber
 
         if (IsGeneric(type, typeof(FSharpList<>)))
         {
-            AppendItems(text, (IEnumerable)value, "[", "]", depth);
+            AppendItems(text, (IEnumerable)value, "[", "]", depth, NullTextFor(type.GetGenericArguments()[0]));
             return;
         }
 
         if (type.IsArray)
         {
-            AppendItems(text, (IEnumerable)value, "[|", "|]", depth);
+            AppendItems(text, (IEnumerable)value, "[|", "|]", depth, NullTextFor(type.GetElementType()));
             return;
         }
 
         if (IsGeneric(type, typeof(FSharpMap<,>)))
         {
-            AppendItems(text, (IEnumerable)value, "map [", "]", depth);
+            AppendItems(text, (IEnumerable)value, "map [", "]", depth, "null");
             return;
         }
 
         if (IsGeneric(type, typeof(FSharpSet<>)))
         {
-            AppendItems(text, (IEnumerable)value, "set [", "]", depth);
+            AppendItems(text, (IEnumerable)value, "set [", "]", depth, NullTextFor(type.GetGenericArguments()[0]));
             return;
         }
 
         if (depth < MaxDepth && TryAppendFSharpStructure(text, value, type, depth))
+            return;
+
+        // A union case with no fields is only a name, however deep it sits. F# stores some as an
+        // instance of a class of its own, whose name is not the case's.
+        if (TryAppendCaseWithoutFields(text, value, type))
             return;
 
         // What a value holds is shown only as far as that runs none of the cell's code. The value
@@ -195,7 +202,7 @@ internal static class FSharpValueDescriber
             text.Append(value.ToString());
     }
 
-    private static void AppendItems(StringBuilder text, IEnumerable items, string open, string close, int depth)
+    private static void AppendItems(StringBuilder text, IEnumerable items, string open, string close, int depth, string nullText)
     {
         text.Append(open);
         var count = 0;
@@ -214,7 +221,7 @@ internal static class FSharpValueDescriber
                 var item = enumerator.Current;
                 if (item is DictionaryEntry entry)
                     item = (entry.Key, entry.Value);
-                AppendItem(text, item, depth + 1);
+                AppendItem(text, item, depth + 1, nullText);
                 count++;
             }
         }
@@ -225,11 +232,11 @@ internal static class FSharpValueDescriber
         text.Append(close);
     }
 
-    private static void AppendItem(StringBuilder text, object? item, int depth)
+    private static void AppendItem(StringBuilder text, object? item, int depth, string nullText)
     {
         if (item is null)
         {
-            text.Append("null");
+            text.Append(nullText);
             return;
         }
 
@@ -244,13 +251,13 @@ internal static class FSharpValueDescriber
             return;
         }
 
-        if (depth > MaxDepth && !type.IsPrimitive && item is not string)
+        if (depth > MaxDepth && !type.IsPrimitive && item is not string && !TryAppendCaseWithoutFields(text, item, type))
         {
             text.Append("...");
             return;
         }
 
-        Append(text, item, "null", depth);
+        Append(text, item, nullText, depth);
     }
 
     private static bool TryAppendFSharpStructure(StringBuilder text, object value, Type type, int depth)
@@ -259,7 +266,7 @@ internal static class FSharpValueDescriber
         {
             var fields = FSharpValue.GetTupleFields(value);
             text.Append('(');
-            AppendFields(text, fields, null, ", ", depth);
+            AppendFields(text, fields, FSharpType.GetTupleElements(type), null, ", ", depth);
             text.Append(')');
             return true;
         }
@@ -273,7 +280,7 @@ internal static class FSharpValueDescriber
                 System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic));
             var anonymous = type.Name.Contains("AnonymousType", StringComparison.Ordinal);
             text.Append(anonymous ? "{| " : "{ ");
-            AppendFields(text, fields, info.Select(f => f.Name).ToArray(), "; ", depth);
+            AppendFields(text, fields, info.Select(f => f.PropertyType).ToArray(), info.Select(f => f.Name).ToArray(), "; ", depth);
             text.Append(anonymous ? " |}" : " }");
             return true;
         }
@@ -289,12 +296,33 @@ internal static class FSharpValueDescriber
             text.Append(' ');
             var wrap = fields.Length > 1 || NeedsParentheses(fields[0]);
             if (wrap) text.Append('(');
-            AppendFields(text, fields, null, ", ", depth);
+            AppendFields(text, fields, caseInfo.GetFields().Select(f => f.PropertyType).ToArray(), null, ", ", depth);
             if (wrap) text.Append(')');
             return true;
         }
 
         return false;
+    }
+
+    private static bool TryAppendCaseWithoutFields(StringBuilder text, object value, Type type)
+    {
+        var flags = FSharpOption<System.Reflection.BindingFlags>.Some(
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+        if (!FSharpType.IsUnion(type, flags)) return false;
+
+        var (caseInfo, fields) = FSharpValue.GetUnionFields(value, type, flags).ToValueTuple();
+        if (fields.Length > 0) return false;
+        text.Append(caseInfo.Name);
+        return true;
+    }
+
+    /// <summary>How a null reads for a value of this type: F# keeps <c>None</c> and <c>()</c> as null.</summary>
+    private static string NullTextFor(Type? type)
+    {
+        if (type is null) return "null";
+        if (IsGeneric(type, typeof(FSharpOption<>))) return "None";
+        if (type == typeof(Unit)) return "()";
+        return "null";
     }
 
     private static bool NeedsParentheses(object? field)
@@ -305,7 +333,8 @@ internal static class FSharpValueDescriber
             && FSharpValue.GetUnionFields(field, type, FSharpOption<System.Reflection.BindingFlags>.None).Item2.Length > 0;
     }
 
-    private static void AppendFields(StringBuilder text, object[] fields, string[]? names, string separator, int depth)
+    private static void AppendFields(
+        StringBuilder text, object[] fields, Type[] types, string[]? names, string separator, int depth)
     {
         for (var i = 0; i < fields.Length; i++)
         {
@@ -319,10 +348,12 @@ internal static class FSharpValueDescriber
             if (names is not null) text.Append(names[i]).Append(" = ");
 
             var field = fields[i];
-            if (depth + 1 > MaxDepth && field is not null && !field.GetType().IsPrimitive && field is not string)
+            var nullText = i < types.Length ? NullTextFor(types[i]) : "null";
+            if (depth + 1 > MaxDepth && field is not null && !field.GetType().IsPrimitive && field is not string
+                && !TryAppendCaseWithoutFields(text, field, field.GetType()))
                 text.Append("...");
             else
-                Append(text, field, "null", depth + 1);
+                Append(text, field, nullText, depth + 1);
         }
     }
 

@@ -723,10 +723,53 @@ public sealed class FSharpCellRewriterTests
             string.Join(" | ", harness.Stops.Select(s => s.Stop.Frames[0].Name + "@" + s.Stop.Frames[0].Line)));
     }
 
+    private const string Expressions = "open System\nopen System.Linq.Expressions\n";
+
+    /// <summary>
+    /// Runs each cell after the earlier ones, side by side, and asserts that every one was prepared
+    /// rather than refused, behaved the same, and that nothing was inserted inside a call that could
+    /// turn its argument into a quotation or an expression tree.
+    /// </summary>
+    private static EquivalenceHarness RunQuoting(params string[] cells)
+    {
+        var harness = RunNotebook(cells);
+        AssertEquivalent(harness);
+        return harness;
+    }
+
+    [TestMethod]
+    public void ALambdaQuotedByAMethodTheCellDefines_IsLeftAsWritten()
+    {
+        using var harness = RunQuoting(
+            Cell(
+                "type Q =",
+                "    static member Q([<ReflectedDefinition>] e: Quotations.Expr<int -> int>) = e.ToString()",
+                "let before = 1",
+                "Q.Q(fun x ->",
+                "    x + 1)"),
+            Cell(
+                "let quoted = Q.Q(fun x ->",
+                "    x + 2)",
+                "quoted"));
+
+        // The statements around the call still stop; nothing inside it does. (A stop in Q's own
+        // body, which the second cell steps into, belongs to the first cell.)
+        CollectionAssert.Contains(LinesStoppedInTheirOwnCell(harness, 0), 3);
+        CollectionAssert.DoesNotContain(LinesStoppedInTheirOwnCell(harness, 0), 5);
+        CollectionAssert.DoesNotContain(LinesStoppedInTheirOwnCell(harness, 1), 2);
+    }
+
+    private static int[] LinesStoppedInTheirOwnCell(EquivalenceHarness harness, int cellIndex)
+    {
+        var cell = harness.Stops.Select(s => s.Cell).Distinct().ToList()[cellIndex];
+        return harness.Stops.Where(s => s.Cell == cell && s.Stop.Frames[0].CellId == cell)
+            .Select(s => s.Stop.Frames[0].Line).ToArray();
+    }
+
     [TestMethod]
     public void ALambdaTurnedIntoAnExpressionTree_IsLeftAsWritten()
     {
-        using var harness = RunNotebook(
+        using var harness = RunQuoting(
             Cell(
                 "open System.Linq",
                 "let q =",
@@ -739,10 +782,129 @@ public sealed class FSharpCellRewriterTests
                 "Show.Of(fun x ->",
                 "    x + 1)"));
 
-        AssertEquivalent(harness, allowRefusals: true);
-        Assert.AreEqual(2, harness.Refused.Count, string.Join("\n", harness.Refused));
-        Assert.IsTrue(harness.Refused.All(r => r.Contains("expression tree", StringComparison.Ordinal)),
-            string.Join("\n", harness.Refused));
+        CollectionAssert.Contains(StoppedLines(harness, 0), 5);
+        CollectionAssert.DoesNotContain(StoppedLines(harness, 0), 4);
+        CollectionAssert.DoesNotContain(StoppedLines(harness, 1), 4);
+    }
+
+    [TestMethod]
+    public void ExpressionTreesReachedOtherwiseThanThroughADeclaredParameter_AreLeftAsWritten()
+    {
+        using var harness = RunQuoting(
+            Cell(Expressions + "type Holder2() =",
+                "    member val E : Expression<Func<int,int>> = null with get, set",
+                "let h2 = Holder2(E = (fun x ->",
+                "    x + 1))",
+                "h2.E.ToString()"),
+            Cell(Expressions + "type G =",
+                "    static member Id<'T>(x: 'T) = x",
+                "let e = G.Id<Expression<Func<int,int>>>(fun x ->",
+                "    x + 1)",
+                "e.ToString()"),
+            Cell(Expressions + "type P =",
+                "    static member Many([<ParamArray>] es: Expression<Func<int,int>>[]) = es.Length",
+                "P.Many((fun x ->",
+                "    x + 1), (fun y -> y))"),
+            Cell(Expressions + "type O =",
+                "    static member M(?e: Expression<Func<int,int>>) = e.IsSome",
+                "O.M(e = (fun x ->",
+                "    x + 1))"),
+            Cell(Expressions + "type C(e: Expression<Func<int,int>>) =",
+                "    member _.S = e.ToString()",
+                "C(fun x ->",
+                "    x + 1).S"),
+            Cell(Expressions + "type W<'T>() =",
+                "    member _.Put(x: 'T) = x.ToString()",
+                "W<Expression<Func<int,int>>>().Put(fun x ->",
+                "    x + 1)"),
+            Cell(Expressions + "type I() =",
+                "    member _.Item with get (e: Expression<Func<int,int>>) = e.ToString()",
+                "I().[fun x ->",
+                "    x + 1]"),
+            Cell(Expressions + "let h3 = Holder2()",
+                "h3.E <- (fun x ->",
+                "    x + 1)",
+                "h3.E.ToString()"));
+
+        Assert.IsTrue(harness.Stops.Count > 0);
+    }
+
+    [TestMethod]
+    public void OneQuotingCall_LeavesTheRestOfTheCellStopping()
+    {
+        using var harness = RunQuoting(Cell(
+            "open System.Linq",
+            "let data = [1..10].AsQueryable()",
+            "let evens = data.Where(fun x -> x % 2 = 0) |> Seq.toList",
+            "let total =",
+            "    evens |> List.sum",
+            "total"));
+
+        CollectionAssert.IsSubsetOf(new[] { 2, 3, 4, 5, 6 }, StoppedLines(harness));
+    }
+
+    [TestMethod]
+    public void OrdinaryMemberCalls_KeepTheStopsInsideTheirLambdas()
+    {
+        using var harness = RunQuoting(
+            Cell(
+                "let ran = System.Threading.Tasks.Task.Run(fun () ->",
+                "    let a = 1",
+                "    a + 1)",
+                "ran.Result"),
+            Cell(
+                "let hits = System.Collections.Concurrent.ConcurrentBag<int>()",
+                "System.Threading.Tasks.Parallel.For(0, 3, fun i ->",
+                "    let doubled = i * 2",
+                "    hits.Add doubled) |> ignore",
+                "hits.Count"),
+            Cell(
+                "let xs = System.Collections.Generic.List<int>([1; 2])",
+                "let mutable sum = 0",
+                "xs.ForEach(fun x ->",
+                "    let y = x * 10",
+                "    sum <- sum + y)",
+                "sum"),
+            Cell(
+                "Async.RunSynchronously(async {",
+                "    let a = 20",
+                "    return a + 1 })"));
+
+        CollectionAssert.Contains(StoppedLines(harness, 0), 2);
+        CollectionAssert.Contains(StoppedLines(harness, 1), 3);
+        CollectionAssert.Contains(StoppedLines(harness, 2), 4);
+        CollectionAssert.Contains(StoppedLines(harness, 3), 2);
+    }
+
+    [TestMethod]
+    public void AGenericValue_IsNeverReadToBeShown()
+    {
+        // Reading a value that takes type parameters runs its body again.
+        using var harness = new EquivalenceHarness { StepEverything = false };
+        var stops = harness.Run("made", Cell(
+            "let made<'T> : 'T list =",
+            "    printfn \"made\"",
+            "    []",
+            "let a : int list = made",
+            "let b = 2",
+            "b"), breakpoints: new[] { 6 });
+        harness.Run("armed", Cell(
+            "let mutable armed = false",
+            "let boom<'T> : 'T list =",
+            "    if armed then failwith \"boom\"",
+            "    []",
+            "let a2 : int list = boom",
+            "armed <- true",
+            "let b2 = 2",
+            "b2"), breakpoints: new[] { 8 });
+        harness.Run("generalized", Cell("let empty = []", "let c = 3", "c"), breakpoints: new[] { 3 });
+
+        AssertEquivalent(harness);
+        var names = harness.Stops.SelectMany(s => s.Stop.Frames[0].Variables.Select(v => v.Name)).ToList();
+        CollectionAssert.DoesNotContain(names, "made");
+        CollectionAssert.DoesNotContain(names, "boom");
+        CollectionAssert.DoesNotContain(names, "empty");
+        CollectionAssert.Contains(names, "a");
     }
 
     [TestMethod]

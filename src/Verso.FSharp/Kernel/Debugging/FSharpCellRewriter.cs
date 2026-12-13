@@ -91,6 +91,11 @@ internal sealed class FSharpCellRewriter
     private readonly bool _captureVariables;
     private readonly Dictionary<(int Line, int Col), FSharpSymbolUse> _definitions = new();
     private readonly Dictionary<(int Line, int Col), List<FSharpSymbolUse>> _usesAt = new();
+
+    // Where the cell uses a member that could turn a lambda it is given into a quotation or an
+    // expression tree, and a property that could be given one by being set.
+    private readonly List<Range> _quotingCalls = new();
+    private readonly List<Range> _quotingProperties = new();
     private readonly List<TopDeclaration> _topDeclarations = new();
     private readonly List<Captured> _earlierInCell = new();
     private readonly HashSet<string> _sessionValueNames;
@@ -171,40 +176,95 @@ internal sealed class FSharpCellRewriter
         if (nested is not null)
             return nested;
 
-        // A method can ask for its argument as a quotation, or as a LINQ expression tree, which
-        // turns the code written in the call into data the method reads. A check written into that
-        // code would change the data. The symbol of a call is the overload it resolved to.
-        foreach (var use in check.GetAllUsesOfAllSymbolsInFile(FSharpOption<CancellationToken>.None))
-        {
-            if (use.Symbol is not FSharpMemberOrFunctionOrValue member || use.IsFromDefinition) continue;
-            try
-            {
-                foreach (var group in member.CurriedParameterGroups)
-                {
-                    foreach (var parameter in group)
-                    {
-                        if (parameter.Attributes.Any(a => a.AttributeType.LogicalName.StartsWith("ReflectedDefinition", StringComparison.Ordinal)))
-                            return "the cell calls a method that quotes its argument";
-                        if (IsExpressionTree(parameter.Type))
-                            return "the cell calls a method that turns a lambda into an expression tree";
-                    }
-                }
-            }
-            catch
-            {
-                // A symbol FCS cannot fully describe has no parameters to look at.
-            }
-        }
-
         return null;
     }
 
-    private static bool IsExpressionTree(FSharpType type)
+    /// <summary>
+    /// Whether a parameter or property of this type could be handed a lambda as a quotation or a
+    /// LINQ expression tree rather than as code: an F# quotation, any LINQ expression, or a type
+    /// variable, which a call can fill in with either. Options, arrays and byrefs are looked through.
+    /// </summary>
+    private static bool MightQuote(FSharpType type)
     {
-        type = Strip(type);
-        return type.HasTypeDefinition
-            && type.TypeDefinition.TryFullName is { } name
-            && name.Value == "System.Linq.Expressions.Expression`1";
+        try
+        {
+            type = Strip(type);
+            while (true)
+            {
+                if (type.IsGenericParameter) return true;
+                if (!type.HasTypeDefinition) return false;
+
+                var wrapper = type.TypeDefinition;
+                var wrapperName = wrapper.TryFullName?.Value ?? "";
+                if ((wrapper.IsArrayType || wrapper.IsByRef
+                        || wrapperName is "Microsoft.FSharp.Core.FSharpOption`1" or "Microsoft.FSharp.Core.FSharpValueOption`1")
+                    && type.GenericArguments.Count == 1)
+                {
+                    type = Strip(type.GenericArguments[0]);
+                    continue;
+                }
+                break;
+            }
+
+            var entity = type.TypeDefinition;
+            var name = entity.TryFullName?.Value ?? "";
+            if (name.StartsWith("Microsoft.FSharp.Quotations.FSharpExpr", StringComparison.Ordinal)) return true;
+
+            for (var current = entity; current is not null;)
+            {
+                if (current.TryFullName?.Value == "System.Linq.Expressions.Expression") return true;
+                var baseType = current.BaseType;
+                current = baseType is not null && baseType.Value.HasTypeDefinition ? baseType.Value.TypeDefinition : null;
+            }
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Whether applying this member could turn a lambda among its arguments into data. F# does that
+    /// only for a member (a method, a constructor, an indexer), never for a function a cell binds
+    /// with <c>let</c>, and only where a parameter's type allows it. A member FCS cannot describe
+    /// counts as one that could.
+    /// </summary>
+    private static bool CallMightQuote(FSharpMemberOrFunctionOrValue value)
+    {
+        try
+        {
+            if (!value.IsMember && !value.IsConstructor) return false;
+            foreach (var group in value.CurriedParameterGroups)
+            {
+                foreach (var parameter in group)
+                {
+                    if (MightQuote(parameter.Type)) return true;
+                }
+            }
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Whether setting this property could turn a lambda into data: its own type is one that could.
+    /// </summary>
+    private static bool PropertyMightQuote(FSharpMemberOrFunctionOrValue value)
+    {
+        try
+        {
+            if (!value.IsProperty && !value.IsPropertySetterMethod && !value.IsPropertyGetterMethod) return false;
+            return MightQuote(value.ReturnParameter.Type)
+                || value.CurriedParameterGroups.SelectMany(g => g).Any(p => MightQuote(p.Type));
+        }
+        catch
+        {
+            return true;
+        }
     }
 
     private static string? FindUnsupportedDeclaration(FSharpList<SynModuleDecl> decls)
@@ -247,6 +307,12 @@ internal sealed class FSharpCellRewriter
             if (!_usesAt.TryGetValue(position, out var here))
                 _usesAt[position] = here = new List<FSharpSymbolUse>();
             here.Add(use);
+
+            if (!use.IsFromDefinition && use.Symbol is FSharpMemberOrFunctionOrValue member)
+            {
+                if (CallMightQuote(member)) _quotingCalls.Add(use.Range);
+                if (PropertyMightQuote(member)) _quotingProperties.Add(use.Range);
+            }
         }
 
         if (!_captureVariables) return;
@@ -330,6 +396,10 @@ internal sealed class FSharpCellRewriter
         try
         {
             if (value.IsCompilerGenerated) return false;
+
+            // A value with type parameters is instantiated where it is read, and one declared with
+            // them is a function in disguise: reading it runs its body again.
+            if (value.GenericParameters.Count > 0) return false;
 
             // Reading a value marked obsolete or experimental draws a warning the cell did not.
             if (value.Attributes.Any(a => WarnsOnUse.Contains(a.AttributeType.LogicalName))) return false;
@@ -703,6 +773,16 @@ internal sealed class FSharpCellRewriter
                 VisitExpr(typed.expr, ctx, hint);
                 return;
 
+            case SynExpr.App app when app.argExpr is not SynExpr.ComputationExpr && AppliesQuotingMember(app):
+            case SynExpr.New created when AppliesQuotingMember(created):
+            case SynExpr.LongIdentSet when SetsQuotingProperty(e):
+            case SynExpr.Set when SetsQuotingProperty(e):
+            case SynExpr.DotSet when SetsQuotingProperty(e):
+                // F# may hand this member its lambda as a quotation or an expression tree: data
+                // the member reads, which a check written into it would change. Nothing is written
+                // anywhere inside; the statement holding it keeps the check ahead of it.
+                return;
+
             case SynExpr.App app:
                 if (app.argExpr is SynExpr.ComputationExpr computation)
                 {
@@ -866,6 +946,74 @@ internal sealed class FSharpCellRewriter
                 return;
         }
     }
+
+    /// <summary>
+    /// Whether an application applies a member that could quote what it is given: the member is
+    /// the thing applied, or one of the named arguments sets a property that could be given a
+    /// lambda as data.
+    /// </summary>
+    private bool AppliesQuotingMember(SynExpr application)
+    {
+        SynExpr applied;
+        SynExpr arguments;
+        switch (application)
+        {
+            case SynExpr.App app:
+                applied = app.funcExpr;
+                arguments = app.argExpr;
+                break;
+            case SynExpr.New created:
+                applied = created;
+                arguments = created.expr;
+                break;
+            default:
+                return true;
+        }
+
+        if (_quotingCalls.Any(use => Within(use, applied.Range))) return true;
+
+        // A named argument, `Name = value`, can set a property of what the call makes.
+        foreach (var name in NamedArguments(arguments))
+        {
+            if (_quotingProperties.Any(use => use.StartLine == name.StartLine && use.StartColumn == name.StartColumn))
+                return true;
+        }
+        return false;
+    }
+
+    private bool SetsQuotingProperty(SynExpr set)
+    {
+        var target = set switch
+        {
+            SynExpr.LongIdentSet longIdentSet => longIdentSet.longDotId.Range,
+            SynExpr.Set plainSet => plainSet.targetExpr.Range,
+            SynExpr.DotSet dotSet => dotSet.Range,
+            _ => set.Range,
+        };
+        return _quotingProperties.Any(use => Within(use, target)) || _quotingCalls.Any(use => Within(use, target));
+    }
+
+    /// <summary>The names on the left of <c>Name = value</c> among a call's arguments.</summary>
+    private static IEnumerable<Range> NamedArguments(SynExpr arguments)
+    {
+        var items = arguments switch
+        {
+            SynExpr.Paren { expr: SynExpr.Tuple tuple } => tuple.exprs.ToList(),
+            SynExpr.Paren paren => new List<SynExpr> { paren.expr },
+            SynExpr.Tuple tuple => tuple.exprs.ToList(),
+            _ => new List<SynExpr> { arguments },
+        };
+        foreach (var item in items)
+        {
+            if (item is SynExpr.App { funcExpr: SynExpr.App { isInfix: true, funcExpr: SynExpr.LongIdent op, argExpr: SynExpr.Ident name } }
+                && op.longDotId.LongIdent[^1].idText == "op_Equality")
+                yield return name.ident.idRange;
+        }
+    }
+
+    private static bool Within(Range inner, Range outer)
+        => (inner.StartLine > outer.StartLine || (inner.StartLine == outer.StartLine && inner.StartColumn >= outer.StartColumn))
+            && (inner.EndLine < outer.EndLine || (inner.EndLine == outer.EndLine && inner.EndColumn <= outer.EndColumn));
 
     private void VisitLambda(SynExpr.Lambda lambda, Ctx ctx, string? hint)
     {
