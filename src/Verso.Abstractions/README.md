@@ -29,6 +29,8 @@ These are combined with a primary extension interface to add additional capabili
 |-----------|---------|
 | `ICellInteractionHandler` | Handle bidirectional interaction events from rendered cell content |
 | `IExtensionSettings` | Expose configurable settings in the UI |
+| `ISemanticTokenProvider` | Classify the symbols in a cell so the editor can color them by what they are |
+| `IDebuggableKernel` | Stop a running cell at a breakpoint and step through it |
 
 ### Key Types
 

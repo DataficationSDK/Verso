@@ -88,6 +88,7 @@ Each call to `ExecuteCellAsync` creates a fresh `ExecutionPipeline` instance. Th
 | `ThemeEngine` | `ThemeEngine?` | Nullable; requires `InitializeSubsystems()` |
 | `LayoutManager` | `LayoutManager?` | Nullable; requires `InitializeSubsystems()` |
 | `SettingsManager` | `SettingsManager?` | Nullable; requires `InitializeSubsystems()` |
+| `Debugger` | `NotebookDebugger` | Whether debugging is on, each cell's breakpoints, and the stop a cell is waiting at |
 
 ### Lifecycle
 
