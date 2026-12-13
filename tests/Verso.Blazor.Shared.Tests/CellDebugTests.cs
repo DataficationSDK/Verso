@@ -20,7 +20,7 @@ public sealed class CellDebugTests : BunitTestContext
             RegisteredLanguages = new List<KernelLanguageInfo>
             {
                 new("csharp", "C#", SupportsDebugging: true),
-                new("fsharp", "F#"),
+                new("powershell", "PowerShell"),
             },
         };
         TestContext!.Services.AddSingleton<INotebookService>(_service);
@@ -92,7 +92,7 @@ public sealed class CellDebugTests : BunitTestContext
     [TestMethod]
     public void DebuggingOff_LanguageWithoutSupport_PassesNoBreakpoints()
     {
-        var cell = CodeCell("fsharp");
+        var cell = CodeCell("powershell");
         _service.DebugState = new DebugSnapshot(
             false, new Dictionary<Guid, IReadOnlyList<int>> { [cell.Id] = new[] { 2 } }, null);
 
@@ -125,7 +125,7 @@ public sealed class CellDebugTests : BunitTestContext
     public void DebuggingOn_LanguageWithoutSupport_NoGutter()
     {
         // A margin that takes clicks the kernel will never stop at would be worse than none.
-        var cell = CodeCell("fsharp");
+        var cell = CodeCell("powershell");
         _service.DebugState = Enabled(new Dictionary<Guid, IReadOnlyList<int>> { [cell.Id] = new[] { 2 } });
 
         var editor = Editor(RenderCell(cell));

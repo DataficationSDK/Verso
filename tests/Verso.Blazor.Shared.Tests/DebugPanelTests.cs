@@ -31,7 +31,7 @@ public sealed class DebugPanelTests : BunitTestContext
             RegisteredLanguages = new List<KernelLanguageInfo>
             {
                 new("csharp", "C#", SupportsDebugging: true),
-                new("fsharp", "F#"),
+                new("powershell", "PowerShell"),
                 new("python", "Python", SupportsDebugging: true),
             },
         };
@@ -111,7 +111,7 @@ public sealed class DebugPanelTests : BunitTestContext
     [TestMethod]
     public void Off_NoDebuggableLanguage_OmitsTheLanguagesLine()
     {
-        _service.RegisteredLanguages = new List<KernelLanguageInfo> { new("fsharp", "F#") };
+        _service.RegisteredLanguages = new List<KernelLanguageInfo> { new("powershell", "PowerShell") };
 
         var cut = Render();
 
