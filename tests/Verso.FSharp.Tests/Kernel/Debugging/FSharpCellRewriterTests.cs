@@ -60,4 +60,617 @@ public sealed class FSharpCellRewriterTests
         Assert.AreEqual("110", inShifted.Frames[0].Variables[0].Value);
         Assert.AreEqual("int", inShifted.Frames[0].Variables[0].TypeName);
     }
+
+    [TestMethod]
+    public void MatchArmsAfterTheArrowAndOnTheirOwnLines()
+    {
+        using var harness = RunNotebook(Cell(
+            "let describe n =",
+            "    match n with",
+            "    | 0 -> \"zero\"",
+            "    | n when n < 0 ->",
+            "        let abs = -n",
+            "        sprintf \"minus %d\" abs",
+            "    | _ -> \"positive\" // a comment after the arm",
+            "[ describe 0; describe -3; describe 7 ]"));
+
+        AssertEquivalent(harness);
+        CollectionAssert.IsSubsetOf(new[] { 2, 3, 5, 6, 7 }, StoppedLines(harness));
+    }
+
+    [TestMethod]
+    public void ArmsUndentedUnderAMidLineMatch()
+    {
+        using var harness = RunNotebook(Cell(
+            "let f x = match x with",
+            "          | 0 -> \"zero\"",
+            "          | _ ->",
+            "            let s = string x",
+            "            s",
+            "f 3, f 0"));
+
+        AssertEquivalent(harness);
+        CollectionAssert.IsSubsetOf(new[] { 1, 2, 4, 5, 6 }, StoppedLines(harness));
+    }
+
+    [TestMethod]
+    public void ElifChain_IsNeverSplitAtTheKeyword()
+    {
+        using var harness = RunNotebook(Cell(
+            "let classify x =",
+            "    if x > 10 then",
+            "        \"big\"",
+            "    elif x > 5 then \"medium\"",
+            "    elif x > 0 then",
+            "        \"small\"",
+            "    else if x = 0 then \"zero\"",
+            "    else",
+            "        \"negative\"",
+            "[ classify 20; classify 7; classify 3; classify 0; classify -1 ]"));
+
+        AssertEquivalent(harness);
+        CollectionAssert.IsSubsetOf(new[] { 2, 3, 4, 6, 9 }, StoppedLines(harness));
+    }
+
+    [TestMethod]
+    public void OneLineIfThenElse_HasOneProbe()
+    {
+        using var harness = RunNotebook(Cell(
+            "let sign x =",
+            "    let s = if x < 0 then -1 else 1",
+            "    s",
+            "sign -4"));
+
+        AssertEquivalent(harness);
+        CollectionAssert.AreEqual(new[] { 4, 2, 3 }, StoppedLines(harness));
+    }
+
+    [TestMethod]
+    public void PipelineWithAMultiLineLambda_StopsPerElement()
+    {
+        using var harness = RunNotebook(Cell(
+            "let total =",
+            "    [1 .. 4]",
+            "    |> List.filter (fun x -> x % 2 = 0)",
+            "    |> List.map (fun x ->",
+            "        let sq = x * x",
+            "        sq + 1)",
+            "    |> List.sum",
+            "total"));
+
+        AssertEquivalent(harness);
+        var inLambda = harness.Stops.Where(s => s.Stop.Frames[0].Line == 6).Select(s => s.Stop).ToList();
+        Assert.AreEqual(2, inLambda.Count, "Once for each even number.");
+        Assert.AreEqual("lambda", inLambda[0].Frames[0].Name);
+        CollectionAssert.AreEqual(new[] { "sq", "x" }, inLambda[0].Frames[0].Variables.Select(v => v.Name).ToArray());
+        Assert.AreEqual("4", inLambda[0].Frames[0].Variables[0].Value);
+    }
+
+    [TestMethod]
+    public void TaskBody_StopsBeforeAndAfterAnAwait()
+    {
+        using var harness = RunNotebook(Cell(
+            "let work (n: int) = task {",
+            "    let a = n + 1",
+            "    do! System.Threading.Tasks.Task.Delay(10)",
+            "    let b = a * 2",
+            "    return b",
+            "}",
+            "let result = (work 4).Result",
+            "result"));
+
+        AssertEquivalent(harness);
+        CollectionAssert.IsSubsetOf(new[] { 1, 2, 3, 4, 5, 7, 8 }, StoppedLines(harness));
+        var afterAwait = harness.Stops.Single(s => s.Stop.Frames[0].Line == 4).Stop;
+        Assert.AreEqual("work (task)", afterAwait.Frames[0].Name);
+        Assert.AreEqual("5", afterAwait.Frames[0].Variables.Single(v => v.Name == "a").Value);
+    }
+
+    [TestMethod]
+    public void AsyncAndSeqBodies_WithYieldBangAndMatchBang()
+    {
+        using var harness = RunNotebook(Cell(
+            "let mutable count = 0",
+            "let nums = seq {",
+            "    yield 1",
+            "    yield! [2; 3]",
+            "    for i in 4 .. 5 ->",
+            "        i * 10",
+            "}",
+            "let r = async {",
+            "    let! v = async { return 5 }",
+            "    count <- count + v",
+            "    return v + count",
+            "}",
+            "let t = task {",
+            "    let! a = task { return 1 }",
+            "    match! task { return a + 1 } with",
+            "    | 2 ->",
+            "        return \"two\"",
+            "    | _ ->",
+            "        return \"other\"",
+            "}",
+            "(Seq.toList nums, r |> Async.RunSynchronously, t.Result, count)"));
+
+        AssertEquivalent(harness);
+        CollectionAssert.IsSubsetOf(new[] { 3, 4, 5, 9, 10, 11, 14, 15, 17 }, StoppedLines(harness));
+    }
+
+    [TestMethod]
+    public void ListComprehensionWithImplicitYields_YieldsTheSameItems()
+    {
+        using var harness = RunNotebook(Cell(
+            "let evens = [ for i in 1 .. 6 do",
+            "                if i % 2 = 0 then",
+            "                    let j = i * 10",
+            "                    j ]",
+            "let arr = [|",
+            "    for i in 1 .. 3 do",
+            "        printfn \"item %d\" i",
+            "        yield i * i",
+            "|]",
+            "let literal = [ 1",
+            "                2 ]",
+            "evens, arr, literal"));
+
+        AssertEquivalent(harness);
+        CollectionAssert.IsSubsetOf(new[] { 2, 3, 4, 7, 8 }, StoppedLines(harness));
+    }
+
+    [TestMethod]
+    public void ClosureOverAnOuterValueAndAnEarlierCellsValue()
+    {
+        using var harness = RunNotebook(
+            "let answer = 120",
+            Cell(
+                "let factor = 3",
+                "let scale =",
+                "    let offset = 1",
+                "    fun x ->",
+                "        let y = x * factor",
+                "        y + offset",
+                "scale 4 + answer"));
+
+        AssertEquivalent(harness);
+        var inClosure = harness.Stops.Last(s => s.Stop.Frames[0].Line == 6).Stop;
+        var names = inClosure.Frames[0].Variables.Select(v => v.Name).ToArray();
+        CollectionAssert.IsSubsetOf(new[] { "y", "x", "offset", "factor" }, names);
+
+        var last = harness.Stops.Last(s => s.Stop.Frames[0].Line == 7).Stop;
+        Assert.AreEqual("120", last.Frames[0].Variables.Single(v => v.Name == "answer").Value);
+    }
+
+    [TestMethod]
+    public void LastLineExpression_StillBindsIt()
+    {
+        using var harness = RunNotebook(
+            Cell("let a = 1", "let b = a + 1", "a + b"),
+            "it * 2");
+
+        AssertEquivalent(harness);
+    }
+
+    [TestMethod]
+    public void DeclarationsOnlyCell_IsLeftAlone()
+    {
+        using var harness = RunNotebook(
+            Cell(
+                "type Shape =",
+                "    | Circle of float",
+                "    | Square of float",
+                "open System.Text",
+                "type Point = { X: int; Y: int }",
+                "type Area = Shape -> float",
+                "exception Oops of string"),
+            "(Square 2.0), { X = 1; Y = 2 }");
+
+        AssertEquivalent(harness);
+        StringAssert.DoesNotMatch(harness.Log.ToString(), new System.Text.RegularExpressions.Regex("notebook cell 1\\b"));
+    }
+
+    [TestMethod]
+    public void LiteralBinding_IsNotTouched()
+    {
+        using var harness = RunNotebook(Cell(
+            "[<Literal>]",
+            "let K = 5",
+            "[<System.Obsolete(\"x\")>]",
+            "let J = 2",
+            "let x, y = K, 3",
+            "do printfn \"%d\" (x + y)",
+            "match 5 with",
+            "| K -> \"k\"",
+            "| _ -> \"other\""));
+
+        AssertEquivalent(harness);
+        Assert.IsFalse(harness.Stops.Any(s => s.Stop.Frames[0].Line == 2), "A literal is a constant, not a statement.");
+    }
+
+    [TestMethod]
+    public void AttributeAboveLet_ProbeGoesAboveAndReportsTheLetLine()
+    {
+        using var harness = new EquivalenceHarness { StepEverything = false };
+        var stops = harness.Run("cell", Cell(
+            "/// The answer.",
+            "[<System.Obsolete(\"use another\")>]",
+            "let J = 2",
+            "J + 1"), breakpoints: new[] { 3 });
+
+        AssertEquivalent(harness);
+        Assert.AreEqual(1, stops.Count);
+        Assert.AreEqual(3, stops[0].Frames[0].Line);
+    }
+
+    [TestMethod]
+    public void InlineFunction_QuotationAndReflectedDefinition_AreLeftAlone()
+    {
+        using var harness = RunNotebook(Cell(
+            "let q = <@ fun x ->",
+            "            let y = x + 1",
+            "            y @>",
+            "let inline twice x =",
+            "    let y = x + x",
+            "    y",
+            "[<ReflectedDefinition>]",
+            "let rd x =",
+            "    let z = x * 2",
+            "    z",
+            "(twice 2, rd 3, q.Type.Name, (<@ rd 1 @>).ToString())"));
+
+        AssertEquivalent(harness);
+        var lines = StoppedLines(harness);
+        foreach (var inside in new[] { 2, 3, 5, 6, 9, 10 })
+            CollectionAssert.DoesNotContain(lines, inside);
+    }
+
+    [TestMethod]
+    public void CommentsMultiLineStringsAndUnitsOfMeasure_AreUntouched()
+    {
+        using var harness = RunNotebook(Cell(
+            "#nowarn \"40\"",
+            "[<Measure>] type m",
+            "let dist = 3.0<m>",
+            "",
+            "// a comment",
+            "let msg =",
+            "    $\"\"\"distance",
+            "{dist} m\"\"\"",
+            "(* block",
+            "   comment *)",
+            "let verbatim = @\"a",
+            "  b\"",
+            "let triple = \"\"\"",
+            "let x = 1",
+            "\"\"\"",
+            "msg.Length + verbatim.Length + triple.Length"));
+
+        AssertEquivalent(harness);
+    }
+
+    [TestMethod]
+    public void ClassMembersStructMembersModulesAndActivePatterns()
+    {
+        using var harness = RunNotebook(Cell(
+            "let (|Even|Odd|) n =",
+            "    if n % 2 = 0 then Even else Odd",
+            "type Counter(start: int) =",
+            "    let mutable total = start",
+            "    do printfn \"made %d\" start",
+            "    member _.Total = total",
+            "    member this.Next(step) =",
+            "        let n = start + step",
+            "        total <- total + n",
+            "        this.Total",
+            "    override this.ToString() = sprintf \"Counter %d\" total",
+            "    static member Make(x) =",
+            "        Counter(x)",
+            "[<Struct>]",
+            "type P =",
+            "    val X: int",
+            "    new(x) = { X = x }",
+            "    member p.Twice() =",
+            "        let t = p.X * 2",
+            "        t",
+            "module Helpers =",
+            "    let k = 5",
+            "    let triple x =",
+            "        let t = x * 3",
+            "        t + k",
+            "let name = function",
+            "    | Even -> \"even\"",
+            "    | Odd ->",
+            "        \"odd\"",
+            "let disp = { new System.IDisposable with",
+            "               member _.Dispose() =",
+            "                   printfn \"disposed\" }",
+            "disp.Dispose()",
+            "(name 3, Counter(1).Next(2), (Counter.Make 4).ToString(), P(4).Twice(), Helpers.triple 2)"));
+
+        AssertEquivalent(harness);
+        var stops = harness.Stops.Select(s => s.Stop.Frames[0]).ToList();
+        Assert.IsTrue(stops.Any(f => f.Name == "Counter.Next" && f.Line == 8));
+        Assert.IsTrue(stops.Any(f => f.Name == "P.Twice" && f.Line == 19));
+        Assert.IsTrue(stops.Any(f => f.Name == "Helpers.triple" && f.Line == 24));
+        Assert.IsTrue(stops.Any(f => f.Name == "name" && f.Line == 29));
+
+        // The self identifier of a class is shown; the one of a struct cannot be boxed and is not.
+        Assert.IsTrue(stops.First(f => f.Name == "Counter.Next").Variables.Any(v => v.Name == "this"));
+        Assert.IsFalse(stops.First(f => f.Name == "P.Twice").Variables.Any(v => v.Name == "p"));
+
+        // Constructors, properties, class let bindings and object expression members are left as written.
+        foreach (var line in new[] { 4, 5, 6, 17, 31, 32 })
+            Assert.IsFalse(stops.Any(f => f.Line == line), $"Stopped on line {line}");
+    }
+
+    [TestMethod]
+    public void TryWithFinallyAndUse()
+    {
+        using var harness = RunNotebook(Cell(
+            "let safe () =",
+            "    try",
+            "        use r = new System.IO.StringReader(\"x\")",
+            "        let c = r.Read()",
+            "        failwith \"x\"",
+            "    with ex ->",
+            "        let m = ex.Message",
+            "        m",
+            "let guarded () =",
+            "    try",
+            "        try",
+            "            1 / 0",
+            "        with",
+            "        | :? System.DivideByZeroException as e -> -1",
+            "        | _ -> -2",
+            "    finally",
+            "        printfn \"done\"",
+            "use top = new System.IO.StringReader(\"abc\")",
+            "(safe (), guarded (), top.Read())"));
+
+        AssertEquivalent(harness);
+        var handler = harness.Stops.First(s => s.Stop.Frames[0].Line == 8).Stop;
+        Assert.AreEqual("\"x\"", handler.Frames[0].Variables.Single(v => v.Name == "m").Value);
+        Assert.IsTrue(handler.Frames[0].Variables.Any(v => v.Name == "ex"));
+    }
+
+    [TestMethod]
+    public void FunctionKeyword_EachArmEntersTheFrame()
+    {
+        using var harness = RunNotebook(Cell(
+            "let name = function",
+            "    | 0 -> \"zero\"",
+            "    | n ->",
+            "        let s = string n",
+            "        s",
+            "[ name 0; name 5 ] |> List.map (function",
+            "    | \"zero\" -> 0",
+            "    | other -> other.Length)"));
+
+        AssertEquivalent(harness);
+        // The last arm's body is followed by the closing parenthesis on its line, so it is not
+        // split and has no stop of its own.
+        var lines = StoppedLines(harness).Distinct().OrderBy(l => l).ToArray();
+        CollectionAssert.AreEqual(new[] { 1, 2, 4, 5, 6, 7 }, lines, string.Join(",", lines));
+        Assert.AreEqual("name", harness.Stops.First(s => s.Stop.Frames[0].Line == 4).Stop.Frames[0].Name);
+    }
+
+    [TestMethod]
+    public void DeepMutualRecursion_StillRunsInConstantStack()
+    {
+        // Single-stepping a million calls would take a while, so the cells run under a debugging
+        // run with every check active but no breakpoint.
+        using var harness = new EquivalenceHarness { StepEverything = false };
+        harness.Run("cell", Cell(
+            "let rec isEven n =",
+            "    if n = 0 then true",
+            "    else isOdd (n - 1)",
+            "and isOdd n =",
+            "    if n = 0 then false",
+            "    else isEven (n - 1)",
+            "isEven 1000000"));
+        harness.Run("cell 2", "isOdd 1000001");
+        AssertEquivalent(harness);
+    }
+
+    [TestMethod]
+    public void SelfRecursiveLoop_StaysALoop()
+    {
+        using var harness = new EquivalenceHarness { StepEverything = false };
+        harness.Run("cell", Cell(
+            "let rec loop n acc =",
+            "    if n = 0L then acc",
+            "    else loop (n - 1L) (acc + n)",
+            "loop 10_000_000L 0L"));
+        AssertEquivalent(harness);
+    }
+
+    [TestMethod]
+    public void CompileErrorInTheCell_ReportsTheSameError()
+    {
+        using var harness = RunNotebook(
+            Cell("let ok = 1", "let f x =", "    let y: int = x + \"s\"", "    y"),
+            Cell("let a = 1", "let b = a +", "b"));
+
+        AssertEquivalent(harness);
+        Assert.AreEqual(0, harness.Stops.Count);
+    }
+
+    [TestMethod]
+    public void RuntimeException_ReportsTheSameLines()
+    {
+        using var harness = RunNotebook(
+            Cell(
+                "let boom () =",
+                "    let x = 1",
+                "    if x = 1 then failwith \"bang\"",
+                "    x",
+                "let kept = 5",
+                "boom () + 1"),
+            "kept");
+
+        AssertEquivalent(harness);
+    }
+
+    [TestMethod]
+    public void Variables_ShadowedGenericMutableByrefSpanAndFunctionValues()
+    {
+        using var harness = RunNotebook(Cell(
+            "let twice (x: 'T) =",
+            "    let x = [x; x]",
+            "    x",
+            "let spans () =",
+            "    let arr = [| 1; 2; 3 |]",
+            "    let sp = System.Span<int>(arr)",
+            "    let mutable total = 0",
+            "    for v in arr do",
+            "        total <- total + v",
+            "    let f = fun () ->",
+            "        let k = arr.Length",
+            "        k",
+            "    sp.Length + total + f ()",
+            "let inc (x: byref<int>) =",
+            "    x <- x + 1",
+            "let mutable cell = 1",
+            "inc &cell",
+            "let opt : int option = None",
+            "let u = ()",
+            "(twice \"a\", spans (), cell, opt, u)"));
+
+        AssertEquivalent(harness);
+        var frames = harness.Stops.Select(s => s.Stop.Frames[0]).ToList();
+
+        var inTwice = frames.First(f => f.Name == "twice" && f.Line == 3);
+        Assert.AreEqual(1, inTwice.Variables.Count(v => v.Name == "x"), "Only the innermost x.");
+        Assert.AreEqual("'T list", inTwice.Variables.Single(v => v.Name == "x").TypeName);
+
+        var inLoop = frames.First(f => f.Line == 9);
+        CollectionAssert.Contains(inLoop.Variables.Select(v => v.Name).ToArray(), "total");
+        CollectionAssert.DoesNotContain(inLoop.Variables.Select(v => v.Name).ToArray(), "sp");
+
+        var inClosure = frames.First(f => f.Line == 12);
+        CollectionAssert.DoesNotContain(inClosure.Variables.Select(v => v.Name).ToArray(), "total");
+        CollectionAssert.DoesNotContain(inClosure.Variables.Select(v => v.Name).ToArray(), "f");
+
+        var inInc = frames.First(f => f.Line == 15);
+        CollectionAssert.DoesNotContain(inInc.Variables.Select(v => v.Name).ToArray(), "x");
+
+        var atEnd = frames.Last(f => f.Line == 20);
+        Assert.AreEqual("None", atEnd.Variables.Single(v => v.Name == "opt").Value);
+        Assert.AreEqual("int option", atEnd.Variables.Single(v => v.Name == "opt").TypeName);
+        Assert.AreEqual("()", atEnd.Variables.Single(v => v.Name == "u").Value);
+    }
+
+    [TestMethod]
+    public void UnsupportedCells_RunAsWritten_WithTheReasonKnown()
+    {
+        using var harness = new EquivalenceHarness();
+        harness.Run("semicolons", "let a = 1;;\nlet b = a + 1\nb");
+        harness.Run("line directive", "# 10\nlet c = 1\nc");
+        harness.Run("conditional", "#if INTERACTIVE\nlet d = 1\n#else\nlet d = 2\n#endif\nd");
+        harness.Run("reserved name", "let __verso_x = 1\n__verso_x + 1");
+        Assert.AreEqual("", string.Join("\n", harness.Differences));
+        Assert.AreEqual(4, harness.Refused.Count, string.Join("\n", harness.Refused));
+    }
+
+    [TestMethod]
+    public void QueryAndOtherBuilders_AreLeftAlone()
+    {
+        using var harness = RunNotebook(Cell(
+            "type MaybeBuilder() =",
+            "    member _.Bind(x, f) = Option.bind f x",
+            "    member _.Return(x) = Some x",
+            "    member _.Zero() = None",
+            "let maybe = MaybeBuilder()",
+            "let m = maybe {",
+            "    let! a = Some 1",
+            "    let! b = Some 2",
+            "    return a + b",
+            "}",
+            "let q = query {",
+            "    for x in [1; 2; 3] do",
+            "    where (x > 1)",
+            "    select (x * 10)",
+            "}",
+            "let task = maybe",
+            "let shadowed = task {",
+            "    let! c = Some 3",
+            "    return c",
+            "}",
+            "(m, List.ofSeq q, shadowed)"));
+
+        AssertEquivalent(harness);
+        var lines = StoppedLines(harness);
+        foreach (var inside in new[] { 7, 8, 9, 12, 13, 14, 18, 19 })
+            CollectionAssert.DoesNotContain(lines, inside);
+    }
+
+    [TestMethod]
+    public void LoopsAndMutableAccumulators()
+    {
+        using var harness = RunNotebook(Cell(
+            "let mutable acc = 0",
+            "for i in 1 .. 3 do",
+            "    acc <- acc + i * i",
+            "for j = 10 downto 8 do",
+            "    acc <- acc - j",
+            "while acc > 10 do",
+            "    acc <- acc - 10",
+            "for (a, b) in [ (1, 2); (3, 4) ] do",
+            "    printfn \"%d\" (a + b)",
+            "for i in 1 .. 2 do printfn \"one line %d\" i",
+            "acc"));
+
+        AssertEquivalent(harness);
+        Assert.AreEqual(3, harness.Stops.Count(s => s.Stop.Frames[0].Line == 3), "Once per iteration.");
+        var inTuple = harness.Stops.First(s => s.Stop.Frames[0].Line == 9).Stop;
+        CollectionAssert.IsSubsetOf(new[] { "a", "b" }, inTuple.Frames[0].Variables.Select(v => v.Name).ToArray());
+    }
+
+    [TestMethod]
+    public void SingleLineFunctionBodies_AreSplitAfterTheEquals()
+    {
+        using var harness = RunNotebook(Cell(
+            "let square x = x * x",
+            "let add a b = a +",
+            "              b",
+            "let pipeline xs = xs",
+            "                  |> List.map square",
+            "                  |> List.sum",
+            "let work n = task {",
+            "    return n + 1",
+            "}",
+            "type T() =",
+            "    member this.Inc(x) = x + 1",
+            "(square 3, add 1 2, pipeline [1; 2], (work 1).Result, T().Inc(4))"));
+
+        AssertEquivalent(harness);
+        Assert.AreEqual("square", harness.Stops.First(s => s.Stop.Frames[0].Line == 1).Stop.Frames[0].Name);
+        Assert.IsTrue(harness.Stops.Any(s => s.Stop.Frames[0].Line == 4 && s.Stop.Frames[0].Name == "pipeline"));
+        Assert.IsTrue(harness.Stops.Any(s => s.Stop.Frames[0].Line == 11 && s.Stop.Frames[0].Name == "T.Inc"));
+    }
+
+    [TestMethod]
+    public void TopLevelBlocksAndNestedModules()
+    {
+        using var harness = RunNotebook(Cell(
+            "module Inner =",
+            "    let k = 5",
+            "    let calc () =",
+            "        let r = k * 2",
+            "        r",
+            "let shifted =",
+            "    let tmp = 10",
+            "    tmp * 10",
+            "if shifted > 50 then",
+            "    printfn \"big\"",
+            "else",
+            "    printfn \"small\"",
+            "match Inner.calc () with",
+            "| 10 -> printfn \"ten\"",
+            "| other ->",
+            "    printfn \"%d\" other",
+            "Inner.calc () + shifted"));
+
+        AssertEquivalent(harness);
+        CollectionAssert.IsSubsetOf(new[] { 2, 4, 5, 6, 7, 8, 9, 10, 13, 14, 17 }, StoppedLines(harness));
+    }
 }

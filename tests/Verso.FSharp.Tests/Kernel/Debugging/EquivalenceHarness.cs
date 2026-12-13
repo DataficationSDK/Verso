@@ -22,6 +22,12 @@ namespace Verso.FSharp.Tests.Kernel.Debugging;
 internal sealed class EquivalenceHarness : IDisposable
 {
     private static readonly Regex FsiAssemblyName = new(@"FSI_\d+");
+
+    // F# names the classes it generates for closures, object expressions and pattern temporaries
+    // after the line they start on, as the text is laid out, with a counter that grows through the
+    // session. The prepared text has more lines, so these names differ; so do they between two
+    // ordinary runs of the same cell. Nothing a cell does depends on them.
+    private static readonly Regex GeneratedName = new(@"@\d+(-\d+)?");
     private static readonly Regex StackLine = new(@"input\.fsx:line (\d+)");
 
     private readonly FsiSessionManager _plain = NewSession();
@@ -36,6 +42,9 @@ internal sealed class EquivalenceHarness : IDisposable
 
     /// <summary>Every difference found, one line each.</summary>
     public List<string> Differences { get; } = new();
+
+    /// <summary>How many cells ran prepared for debugging.</summary>
+    public int Prepared { get; private set; }
 
     /// <summary>Every stop made, for tests that check where cells stopped.</summary>
     public List<(Guid Cell, DebugStop Stop)> Stops { get; } = new();
@@ -52,6 +61,9 @@ internal sealed class EquivalenceHarness : IDisposable
         foreach (var ns in FSharpKernelOptions.DefaultOpenNamespaces)
             session.EvalSilent($"open {ns}");
         session.EvalSilent($"#r @\"{typeof(IVariableStore).Assembly.Location}\"");
+
+        // And as the kernel's first run of a cell does: `Variables`, `tryGetVar` and `display`.
+        new VariableBridge(options).InjectVariables(session, new Verso.Contexts.VariableStore());
         return session;
     }
 
@@ -98,6 +110,7 @@ internal sealed class EquivalenceHarness : IDisposable
         {
             if (preparation.Unit is { } unit)
             {
+                Prepared++;
                 _controller.Adopt(unit);
                 using (_controller.RecordAssemblies(unit))
                     debugged = _debugged.EvalInteraction(preparation.Text!, CancellationToken.None, context, stdout, stderr);
@@ -162,22 +175,23 @@ internal sealed class EquivalenceHarness : IDisposable
     private static HashSet<int> StackLines(Exception ex)
         => StackLine.Matches(ex.ToString()).Select(m => int.Parse(m.Groups[1].Value)).ToHashSet();
 
-    private static string Normalize(string? text) => FsiAssemblyName.Replace(text ?? "", "FSI_N").Trim();
+    private static string Normalize(string? text)
+        => GeneratedName.Replace(FsiAssemblyName.Replace(text ?? "", "FSI_N"), "@N").Trim();
 
     private static string DescribeResult(object? value) => value switch
     {
         null => "null",
         Exception ex => ex.GetType().FullName + ": " + ex.Message,
-        _ => Normalize(value.GetType().FullName) + " " + FSharpValueDescriber.Describe(value),
+        _ => Normalize(value.GetType().ToString()) + " " + Normalize(FSharpValueDescriber.Describe(value)),
     };
 
     private static string Bindings(FsiSessionManager session)
     {
         var text = new StringBuilder();
-        text.Append(string.Join(",", session.GetBoundValueNames()));
+        text.Append(Normalize(string.Join(",", session.GetBoundValueNames())));
         foreach (var (name, value, type) in session.GetBoundValues())
         {
-            text.Append('\n').Append(name).Append(": ").Append(Normalize(type.FullName));
+            text.Append('\n').Append(Normalize(name)).Append(": ").Append(Normalize(type.ToString()));
             if (!IsFunction(type))
                 text.Append(" = ").Append(Normalize(FSharpValueDescriber.Describe(value)));
         }

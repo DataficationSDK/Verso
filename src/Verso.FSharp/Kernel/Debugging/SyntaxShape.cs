@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using FSharp.Compiler.Syntax;
+using Microsoft.FSharp.Collections;
 using Microsoft.FSharp.Core;
 using Range = FSharp.Compiler.Text.Range;
 
@@ -71,11 +72,18 @@ internal static class SyntaxShape
             _mapLine = mapLine;
         }
 
-        public List<string> Output { get; } = new();
-        public int Probes { get; private set; }
-        public int Enters { get; private set; }
+        // A lambda's body is reachable twice, as written and as F# desugars it, so the inserted
+        // nodes found are counted once each.
+        private readonly HashSet<object> _probes = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<object> _enters = new(ReferenceEqualityComparer.Instance);
 
-        public void Walk(object? node)
+        public List<string> Output { get; } = new();
+        public int Probes => _probes.Count;
+        public int Enters => _enters.Count;
+
+        public void Walk(object? node) => Walk(node, positionless: false);
+
+        private void Walk(object? node, bool positionless)
         {
             switch (node)
             {
@@ -85,6 +93,11 @@ internal static class SyntaxShape
                 case string text:
                     Output.Add("\"" + text + "\"");
                     return;
+                case Range when positionless:
+                    return;
+                case Ident ident when positionless:
+                    Output.Add("id " + ident.idText);
+                    return;
                 case Range range:
                     Output.Add("@" + _mapLine(range.StartLine) + "," + range.StartColumn + "-" + _mapLine(range.EndLine) + "," + range.EndColumn);
                     return;
@@ -92,11 +105,11 @@ internal static class SyntaxShape
                     Output.Add("id " + ident.idText + "@" + _mapLine(ident.idRange.StartLine) + "," + ident.idRange.StartColumn);
                     return;
                 case SynExpr.Sequential sequential when _skipInserted && IsProbe(sequential.expr1):
-                    Probes++;
+                    _probes.Add(sequential.expr1);
                     Walk(sequential.expr2);
                     return;
                 case SynExpr.LetOrUse letOrUse when _skipInserted && IsEnter(letOrUse.Item):
-                    Enters++;
+                    _enters.Add(letOrUse.Item);
                     Walk(letOrUse.Item.Body);
                     return;
             }
@@ -123,6 +136,12 @@ internal static class SyntaxShape
 
             if (node is IEnumerable items && type.Namespace?.StartsWith("Microsoft.FSharp.Collections", StringComparison.Ordinal) == true)
             {
+                if (positionless)
+                {
+                    foreach (var item in items) Walk(item, positionless: true);
+                    return;
+                }
+
                 var count = 0;
                 var start = Output.Count;
                 Output.Add("[");
@@ -130,7 +149,7 @@ internal static class SyntaxShape
                 {
                     if (_skipInserted && item is SynModuleDecl.Expr { expr: var expr } && IsProbe(expr))
                     {
-                        Probes++;
+                        _probes.Add(expr);
                         continue;
                     }
                     Walk(item);
@@ -148,6 +167,13 @@ internal static class SyntaxShape
                 return;
             }
 
+            // Where the compiler puts the debugger's sequence points. The parser decides some of
+            // them from the shape around a node (a `let` whose right-hand side is a block gets none
+            // of its own), and they change nothing the code does.
+            var caseOwner = type.DeclaringType is { } owner && owner.Namespace == ns ? owner : type;
+            if (caseOwner.Name.StartsWith("DebugPointAt", StringComparison.Ordinal))
+                return;
+
             var kind = type.DeclaringType is { } declaring && declaring.Namespace == ns
                 ? declaring.Name + "." + type.Name
                 : type.Name;
@@ -160,8 +186,7 @@ internal static class SyntaxShape
                 if (field.Name == "identifiers") continue;
 
                 var value = field.GetValue(node);
-                if (root && value is Range) continue;
-                Walk(value);
+                Walk(value, positionless: root && value is Range or Ident or FSharpList<Ident>);
             }
         }
 

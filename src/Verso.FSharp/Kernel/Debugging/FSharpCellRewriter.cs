@@ -56,6 +56,11 @@ internal sealed class FSharpCellRewriter
     private static readonly Regex LineDirective = new(@"^[ \t]*#[ \t]*(line[ \t]+)?\d", RegexOptions.Multiline);
     private static readonly Regex PlainName = new(@"^[A-Za-z_][A-Za-z0-9_']*$");
     private static readonly HashSet<string> AllowedHashDirectives = new(StringComparer.Ordinal) { "nowarn", "warnon", "time" };
+    private static readonly HashSet<string> WarnsOnUse = new(StringComparer.Ordinal)
+    {
+        "ObsoleteAttribute", "ExperimentalAttribute", "CompilerMessageAttribute",
+    };
+
     private static readonly HashSet<string> CoreBuilders = new(StringComparer.Ordinal) { "task", "backgroundTask", "async", "seq" };
 
     private static readonly HashSet<string> Keywords = new(StringComparer.Ordinal)
@@ -303,6 +308,9 @@ internal sealed class FSharpCellRewriter
         try
         {
             if (value.IsCompilerGenerated) return false;
+
+            // Reading a value marked obsolete or experimental draws a warning the cell did not.
+            if (value.Attributes.Any(a => WarnsOnUse.Contains(a.AttributeType.LogicalName))) return false;
 
             var type = Strip(value.FullType);
             if (type.IsFunctionType) return false;
@@ -1289,9 +1297,9 @@ internal sealed class FSharpCellRewriter
 
     /// <summary>
     /// For each line of the text <see cref="Emit"/> wrote last, counting from 1, the cell line F#
-    /// Interactive takes it for; 0 for a directive line. F# Interactive applies the directives when
-    /// it compiles, but a check made without running the code reports the lines as written, so
-    /// <see cref="Verify"/> reads them through this map.
+    /// Interactive takes it for; 0 for a directive line. The compiler applies the directives to
+    /// what it reports (errors, warnings, debug information), but the syntax tree it hands back
+    /// keeps the lines as written, so <see cref="Verify"/> reads the tree through this map.
     /// </summary>
     private int[] LineMap { get; set; } = Array.Empty<int>();
 
@@ -1335,11 +1343,12 @@ internal sealed class FSharpCellRewriter
         var lineMap = plan.Rewriter?.LineMap ?? Array.Empty<int>();
         int Map(int line) => line > 0 && line < lineMap.Length ? lineMap[line] : line;
 
-        var rewrittenDiagnostics = Diagnostics(rewrittenParse, rewrittenCheck, Map);
+        // Diagnostics come back with the line directives applied; the syntax tree does not.
+        var rewrittenDiagnostics = Diagnostics(rewrittenParse, rewrittenCheck);
         if (rewrittenDiagnostics.Any(d => d.StartsWith("Error", StringComparison.Ordinal)))
             return "the prepared text does not compile: " + rewrittenDiagnostics.First(d => d.StartsWith("Error", StringComparison.Ordinal));
 
-        if (!Diagnostics(originalParse, originalCheck, line => line).SequenceEqual(rewrittenDiagnostics))
+        if (!Diagnostics(originalParse, originalCheck).SequenceEqual(rewrittenDiagnostics))
             return "the prepared text draws different warnings";
 
         var original = SyntaxShape.Of(originalParse.ParseTree, skipInserted: false, line => line, out _, out _);
@@ -1358,11 +1367,10 @@ internal sealed class FSharpCellRewriter
         return null;
     }
 
-    private static List<string> Diagnostics(
-        FSharpParseFileResults parse, FSharpCheckFileResults check, Func<int, int> mapLine)
+    private static List<string> Diagnostics(FSharpParseFileResults parse, FSharpCheckFileResults check)
         => parse.Diagnostics.Concat(check.Diagnostics)
             .Select(d => (d.Severity.IsError ? "Error" : "Warning") + " FS" + d.ErrorNumber + " ("
-                + mapLine(d.StartLine) + "," + d.StartColumn + "-" + mapLine(d.EndLine) + "," + d.EndColumn + ") " + d.Message)
+                + d.StartLine + "," + d.StartColumn + "-" + d.EndLine + "," + d.EndColumn + ") " + d.Message)
             .Distinct()
             .OrderBy(d => d, StringComparer.Ordinal)
             .ToList();
