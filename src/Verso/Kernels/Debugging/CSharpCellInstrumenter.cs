@@ -333,35 +333,10 @@ internal static class CSharpCellInstrumenter
                 expressions.Add(expression);
             }
 
-            // Locals and parameters that are certain to hold a value when the statement starts.
             if (site is StatementSyntax statement)
             {
-                DataFlowAnalysis? flow = null;
-                try
-                {
-                    flow = _model.AnalyzeDataFlow(statement);
-                }
-                catch (ArgumentException)
-                {
-                    // Not a region flow analysis accepts. The statement still stops, without locals.
-                }
-
-                if (flow is { Succeeded: true })
-                {
-                    var assigned = flow.DefinitelyAssignedOnEntry
-                        .Where(symbol => symbol is ILocalSymbol or IParameterSymbol { IsThis: false })
-                        .OrderBy(symbol => symbol.Locations.FirstOrDefault()?.SourceSpan.Start ?? 0);
-
-                    foreach (var symbol in assigned)
-                    {
-                        var type = symbol is ILocalSymbol local ? local.Type : ((IParameterSymbol)symbol).Type;
-                        if (symbol.Name.Length == 0 || symbol.Name.StartsWith(FramePrefix, StringComparison.Ordinal)
-                            || !CanBox(type) || !CanReadAt(site, symbol))
-                            continue;
-
-                        Add(symbol.Name, type, IsByReference(symbol) ? ReadUnlessNullReference(symbol.Name) : null);
-                    }
-                }
+                foreach (var symbol in ReadableLocalsAndParameters(statement))
+                    Add(symbol.Name, TypeOf(symbol), IsByReference(symbol) ? ReadUnlessNullReference(symbol.Name) : null);
             }
 
             var enclosingType = site.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault();
@@ -401,6 +376,33 @@ internal static class CSharpCellInstrumenter
 
             return (names.ToArray(), types.ToArray(), expressions.ToArray());
         }
+
+        /// <summary>The locals and parameters certain to hold a value when the statement starts, in the order they are declared.</summary>
+        private IEnumerable<ISymbol> ReadableLocalsAndParameters(StatementSyntax statement)
+        {
+            DataFlowAnalysis? flow;
+            try
+            {
+                flow = _model.AnalyzeDataFlow(statement);
+            }
+            catch (ArgumentException)
+            {
+                // Not a region flow analysis accepts. The statement still stops, without locals.
+                return Array.Empty<ISymbol>();
+            }
+
+            if (flow is not { Succeeded: true })
+                return Array.Empty<ISymbol>();
+
+            return flow.DefinitelyAssignedOnEntry
+                .Where(symbol => symbol is ILocalSymbol or IParameterSymbol { IsThis: false })
+                .Where(symbol => symbol.Name.Length > 0 && !symbol.Name.StartsWith(FramePrefix, StringComparison.Ordinal))
+                .Where(symbol => CanBox(TypeOf(symbol)) && CanReadAt(statement, symbol))
+                .OrderBy(symbol => symbol.Locations.FirstOrDefault()?.SourceSpan.Start ?? 0);
+        }
+
+        private static ITypeSymbol TypeOf(ISymbol localOrParameter)
+            => localOrParameter is ILocalSymbol local ? local.Type : ((IParameterSymbol)localOrParameter).Type;
 
         private static bool CanBox(ITypeSymbol type)
         {
