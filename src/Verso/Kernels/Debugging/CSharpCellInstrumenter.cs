@@ -357,7 +357,7 @@ internal static class CSharpCellInstrumenter
                         var type = symbol is ILocalSymbol local ? local.Type : ((IParameterSymbol)symbol).Type;
                         if (symbol.Name.Length == 0 || symbol.Name.StartsWith(FramePrefix, StringComparison.Ordinal)
                             || !CanBox(type) || !IsVisibleAt(site, symbol) || CrossesStaticBoundary(site, symbol.ContainingSymbol)
-                            || symbol is IParameterSymbol { RefKind: RefKind.Out })
+                            || (symbol is IParameterSymbol { RefKind: RefKind.Out } && !IsDeclaredByFunctionAt(site, symbol)))
                             continue;
 
                         Add(symbol.Name, type);
@@ -457,6 +457,10 @@ internal static class CSharpCellInstrumenter
             }
             return false;
         }
+
+        private bool IsDeclaredByFunctionAt(SyntaxNode site, ISymbol symbol)
+            => SymbolEqualityComparer.Default.Equals(
+                _model.GetEnclosingSymbol(site.SpanStart, _ct), symbol.ContainingSymbol);
 
         private bool IsStaticTopLevelMember(SyntaxNode site)
             => TopLevelMember(site) is BaseMethodDeclarationSyntax method && method.Modifiers.Any(SyntaxKind.StaticKeyword);

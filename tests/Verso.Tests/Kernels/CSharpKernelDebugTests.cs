@@ -421,6 +421,18 @@ public sealed class CSharpKernelDebugTests
     }
 
     [TestMethod]
+    public async Task AnOutParameter_IsListedInItsOwnMethod_AndNotInALambdaInsideIt()
+    {
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 8, 10);
+
+        AssertNoError(await _kernel.DebugAsync(LambdaBesideAnOutParameter, context, session));
+
+        CollectionAssert.AreEqual(new[] { "xs", "sum", "x" }, VariablesAt(session, line: 8));
+        CollectionAssert.AreEqual(new[] { "xs", "total", "sum" }, VariablesAt(session, line: 10));
+    }
+
+    [TestMethod]
     public async Task ABreakpointOnALineWithNoStatement_TakesTheNextStatementBelow()
     {
         var context = new StubExecutionContext();
