@@ -462,6 +462,32 @@ public sealed class CSharpKernelDebugTests
     }
 
     [TestMethod]
+    public async Task ARefLocal_IsListedWhereItIsDeclared_AndNotInALambdaBesideIt()
+    {
+        const string cell = """
+            int Bump(int[] xs)
+            {
+                ref var first = ref xs[0];
+                Func<int> count = () =>
+                {
+                    return xs.Length;
+                };
+                first += count();
+                return first;
+            }
+            Bump(new[] { 1, 2 })
+            """;
+
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 6, 8);
+
+        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+
+        CollectionAssert.AreEqual(new[] { "xs" }, VariablesAt(session, line: 6));
+        CollectionAssert.AreEqual(new[] { "xs", "first", "count" }, VariablesAt(session, line: 8));
+    }
+
+    [TestMethod]
     public async Task ABreakpointOnALineWithNoStatement_TakesTheNextStatementBelow()
     {
         var context = new StubExecutionContext();
