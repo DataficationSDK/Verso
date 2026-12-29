@@ -26,6 +26,24 @@ public sealed class CSharpKernelDebugTests
         Console.WriteLine($"max = {max:F3}");
         """;
 
+    private const string LambdaBesideAnOutParameter = """
+        using System.Collections.Generic;
+        bool TryTotal(List<int> xs, out int total)
+        {
+            total = 0;
+            var sum = 0;
+            xs.ForEach(x =>
+            {
+                sum += x;
+            });
+            total = sum;
+            return true;
+        }
+        var numbers = new List<int> { 1, 2, 3 };
+        var ok = TryTotal(numbers, out var t);
+        t
+        """;
+
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
 
     private CSharpKernel _kernel = null!;
@@ -389,6 +407,17 @@ public sealed class CSharpKernelDebugTests
         var afterAwait = session.Stops.Last(s => s.Frames[0].Name == "LoadAsync");
         Assert.AreEqual(29, afterAwait.Frames[0].Line);
         Assert.AreEqual(2, afterAwait.Frames.Count);
+    }
+
+    [TestMethod]
+    public async Task ALambdaInAMethodWithAnOutParameter_LeavesTheCellsVariablesListed()
+    {
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 14);
+
+        AssertNoError(await _kernel.DebugAsync(LambdaBesideAnOutParameter, context, session));
+
+        CollectionAssert.AreEqual(new[] { "numbers" }, VariablesAt(session, line: 14));
     }
 
     [TestMethod]
@@ -780,6 +809,9 @@ public sealed class CSharpKernelDebugTests
         IEnumerator<int> IEnumerable<int>.GetEnumerator()
             => throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
     }
+
+    private static string[] VariablesAt(FakeDebugSession session, int line)
+        => session.Stops.First(s => s.Frames[0].Line == line).Frames[0].Variables.Select(v => v.Name).ToArray();
 
     private static DebugVariable Variable(DebugStop stop, string name)
         => stop.Frames[0].Variables.Single(v => v.Name == name);

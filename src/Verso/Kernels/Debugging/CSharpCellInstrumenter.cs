@@ -356,7 +356,8 @@ internal static class CSharpCellInstrumenter
                     {
                         var type = symbol is ILocalSymbol local ? local.Type : ((IParameterSymbol)symbol).Type;
                         if (symbol.Name.Length == 0 || symbol.Name.StartsWith(FramePrefix, StringComparison.Ordinal)
-                            || !CanBox(type) || !IsVisibleAt(site, symbol) || CrossesStaticBoundary(site, symbol.ContainingSymbol))
+                            || !CanBox(type) || !IsVisibleAt(site, symbol) || CrossesStaticBoundary(site, symbol.ContainingSymbol)
+                            || symbol is IParameterSymbol { RefKind: RefKind.Out })
                             continue;
 
                         Add(symbol.Name, type);
