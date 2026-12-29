@@ -488,6 +488,76 @@ public sealed class CSharpKernelDebugTests
     }
 
     [TestMethod]
+    public async Task ALambdasOwnRefParameter_IsListedInThatLambda_AndNotInOneInsideIt()
+    {
+        const string cell = """
+            delegate int Bump(ref int value);
+            Bump bump = (ref int value) =>
+            {
+                Func<int> one = () =>
+                {
+                    return 1;
+                };
+                value += one();
+                return value;
+            };
+            var ten = 10;
+            bump(ref ten)
+            """;
+
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 6, 8);
+
+        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+
+        CollectionAssert.AreEqual(Array.Empty<string>(), VariablesAt(session, line: 6));
+        CollectionAssert.AreEqual(new[] { "value", "one" }, VariablesAt(session, line: 8));
+    }
+
+    [TestMethod]
+    public async Task ARefLocalOutsideAnyFunction_IsListed()
+    {
+        const string cell = """
+            var xs = new[] { 1, 2 };
+            {
+                ref var first = ref xs[0];
+                first += 1;
+            }
+            xs[0]
+            """;
+
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 4);
+
+        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+
+        CollectionAssert.AreEqual(new[] { "first", "xs" }, VariablesAt(session, line: 4));
+    }
+
+    [TestMethod]
+    public async Task APrimaryConstructorsInParameter_IsNotListedInAMethodOfTheType()
+    {
+        const string cell = """
+            class Offset(in int by)
+            {
+                private readonly int _by = by;
+                public int Apply(int value)
+                {
+                    return value + _by;
+                }
+            }
+            new Offset(10).Apply(1)
+            """;
+
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 6);
+
+        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+
+        CollectionAssert.AreEqual(new[] { "value", "this" }, VariablesAt(session, line: 6));
+    }
+
+    [TestMethod]
     public async Task ABreakpointOnALineWithNoStatement_TakesTheNextStatementBelow()
     {
         var context = new StubExecutionContext();
