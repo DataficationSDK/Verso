@@ -357,7 +357,7 @@ internal static class CSharpCellInstrumenter
                         var type = symbol is ILocalSymbol local ? local.Type : ((IParameterSymbol)symbol).Type;
                         if (symbol.Name.Length == 0 || symbol.Name.StartsWith(FramePrefix, StringComparison.Ordinal)
                             || !CanBox(type) || !IsVisibleAt(site, symbol) || CrossesStaticBoundary(site, symbol.ContainingSymbol)
-                            || (symbol is IParameterSymbol { RefKind: not RefKind.None } or ILocalSymbol { IsRef: true } && !IsDeclaredByFunctionAt(site, symbol)))
+                            || (IsByReference(symbol) && !IsDeclaredByFunctionAt(site, symbol)))
                             continue;
 
                         Add(symbol.Name, type);
@@ -457,6 +457,10 @@ internal static class CSharpCellInstrumenter
             }
             return false;
         }
+
+        // C# lets only the function that declares a by-reference variable read it.
+        private static bool IsByReference(ISymbol symbol)
+            => symbol is IParameterSymbol { RefKind: not RefKind.None } or ILocalSymbol { IsRef: true };
 
         private bool IsDeclaredByFunctionAt(SyntaxNode site, ISymbol symbol)
             => SymbolEqualityComparer.Default.Equals(
