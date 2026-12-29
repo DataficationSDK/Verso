@@ -432,6 +432,35 @@ public sealed class CSharpKernelDebugTests
         CollectionAssert.AreEqual(new[] { "xs", "total", "sum" }, VariablesAt(session, line: 10));
     }
 
+    [DataTestMethod]
+    [DataRow("ref")]
+    [DataRow("in")]
+    [DataRow("ref readonly")]
+    public async Task AParameterPassedByReference_IsListedInItsOwnMethod_AndNotInALambdaInsideIt(string modifier)
+    {
+        var cell = $$"""
+            int Total({{modifier}} int start, int[] xs)
+            {
+                var sum = 0;
+                Array.ForEach(xs, x =>
+                {
+                    sum += x;
+                });
+                return start + sum;
+            }
+            var ten = 10;
+            Total({{(modifier == "ref" ? "ref" : "in")}} ten, new[] { 1, 2 })
+            """;
+
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 6, 8);
+
+        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+
+        CollectionAssert.AreEqual(new[] { "xs", "sum", "x" }, VariablesAt(session, line: 6));
+        CollectionAssert.AreEqual(new[] { "start", "xs", "sum" }, VariablesAt(session, line: 8));
+    }
+
     [TestMethod]
     public async Task ABreakpointOnALineWithNoStatement_TakesTheNextStatementBelow()
     {
