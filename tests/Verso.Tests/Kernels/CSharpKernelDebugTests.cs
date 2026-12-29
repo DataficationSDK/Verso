@@ -412,10 +412,7 @@ public sealed class CSharpKernelDebugTests
             t
             """;
 
-        var context = new StubExecutionContext();
-        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 8, 10, 14);
-
-        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+        var session = await DebugWithBreakpoints(cell, 8, 10, 14);
 
         CollectionAssert.AreEqual(new[] { "xs", "sum", "x" }, VariablesAt(session, line: 8));
         CollectionAssert.AreEqual(new[] { "xs", "total", "sum" }, VariablesAt(session, line: 10));
@@ -442,10 +439,7 @@ public sealed class CSharpKernelDebugTests
             Total({{(modifier == "ref" ? "ref" : "in")}} ten, new[] { 1, 2 })
             """;
 
-        var context = new StubExecutionContext();
-        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 6, 8);
-
-        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+        var session = await DebugWithBreakpoints(cell, 6, 8);
 
         CollectionAssert.AreEqual(new[] { "xs", "sum", "x" }, VariablesAt(session, line: 6));
         CollectionAssert.AreEqual(new[] { "start", "xs", "sum" }, VariablesAt(session, line: 8));
@@ -468,10 +462,7 @@ public sealed class CSharpKernelDebugTests
             Bump(ref ten, 1)
             """;
 
-        var context = new StubExecutionContext();
-        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 5, 7);
-
-        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+        var session = await DebugWithBreakpoints(cell, 5, 7);
 
         CollectionAssert.AreEqual(new[] { "by" }, VariablesAt(session, line: 5));
         CollectionAssert.AreEqual(new[] { "value", "by" }, VariablesAt(session, line: 7));
@@ -494,10 +485,7 @@ public sealed class CSharpKernelDebugTests
             Bump(new[] { 1, 2 })
             """;
 
-        var context = new StubExecutionContext();
-        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 6, 8);
-
-        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+        var session = await DebugWithBreakpoints(cell, 6, 8);
 
         CollectionAssert.AreEqual(new[] { "xs" }, VariablesAt(session, line: 6));
         CollectionAssert.AreEqual(new[] { "xs", "first", "count" }, VariablesAt(session, line: 8));
@@ -521,10 +509,7 @@ public sealed class CSharpKernelDebugTests
             bump(ref ten)
             """;
 
-        var context = new StubExecutionContext();
-        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 6, 8);
-
-        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+        var session = await DebugWithBreakpoints(cell, 6, 8);
 
         CollectionAssert.AreEqual(Array.Empty<string>(), VariablesAt(session, line: 6));
         CollectionAssert.AreEqual(new[] { "value", "one" }, VariablesAt(session, line: 8));
@@ -542,10 +527,7 @@ public sealed class CSharpKernelDebugTests
             xs[0]
             """;
 
-        var context = new StubExecutionContext();
-        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 4);
-
-        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+        var session = await DebugWithBreakpoints(cell, 4);
 
         CollectionAssert.AreEqual(new[] { "first", "xs" }, VariablesAt(session, line: 4));
     }
@@ -565,10 +547,7 @@ public sealed class CSharpKernelDebugTests
             new Offset(10).Apply(1)
             """;
 
-        var context = new StubExecutionContext();
-        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 6);
-
-        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+        var session = await DebugWithBreakpoints(cell, 6);
 
         CollectionAssert.AreEqual(new[] { "value", "this" }, VariablesAt(session, line: 6));
     }
@@ -763,10 +742,7 @@ public sealed class CSharpKernelDebugTests
             copy.Amount
             """;
 
-        var context = new StubExecutionContext();
-        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 6, 11);
-
-        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+        var session = await DebugWithBreakpoints(cell, 6, 11);
 
         Assert.AreEqual(1, session.Stops.Count);
         Assert.AreEqual(11, session.Stops[0].Frames[0].Line);
@@ -1015,6 +991,14 @@ public sealed class CSharpKernelDebugTests
 
         IEnumerator<int> IEnumerable<int>.GetEnumerator()
             => throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+    }
+
+    private async Task<FakeDebugSession> DebugWithBreakpoints(string cell, params int[] lines)
+    {
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, lines);
+        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+        return session;
     }
 
     private static string[] VariablesAt(FakeDebugSession session, int line)
