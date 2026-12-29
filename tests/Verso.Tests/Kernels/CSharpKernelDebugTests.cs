@@ -558,6 +558,60 @@ public sealed class CSharpKernelDebugTests
     }
 
     [TestMethod]
+    public async Task ARefLocalThatRefersToNothing_DoesNotBreakTheCellWhenItStops()
+    {
+        const string cell = """
+            using System.Collections.Generic;
+            using System.Runtime.CompilerServices;
+            using System.Runtime.InteropServices;
+            int Find(Dictionary<string, int> ages, string name)
+            {
+                ref var age = ref CollectionsMarshal.GetValueRefOrNullRef(ages, name);
+                Func<int> missing = () =>
+                {
+                    return -1;
+                };
+                return Unsafe.IsNullRef(ref age) ? missing() : age;
+            }
+            Find(new Dictionary<string, int>(), "nobody")
+            """;
+
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 11);
+
+        var outputs = await _kernel.DebugAsync(cell, context, session);
+
+        AssertNoError(outputs);
+        Assert.AreEqual("-1", outputs[^1].Content);
+        Assert.AreEqual("null", Variable(session.Stops[0], "age").Value);
+    }
+
+    [DataTestMethod]
+    [DataRow("ref")]
+    [DataRow("in")]
+    [DataRow("ref readonly")]
+    public async Task AParameterThatRefersToNothing_DoesNotBreakTheCellWhenItStops(string modifier)
+    {
+        var cell = $$"""
+            using System.Runtime.CompilerServices;
+            int Read({{modifier}} int value)
+            {
+                return Unsafe.IsNullRef(in value) ? -1 : value;
+            }
+            Read({{(modifier == "ref" ? "ref" : "in")}} Unsafe.NullRef<int>())
+            """;
+
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 4);
+
+        var outputs = await _kernel.DebugAsync(cell, context, session);
+
+        AssertNoError(outputs);
+        Assert.AreEqual("-1", outputs[^1].Content);
+        Assert.AreEqual("null", Variable(session.Stops[0], "value").Value);
+    }
+
+    [TestMethod]
     public async Task ABreakpointOnALineWithNoStatement_TakesTheNextStatementBelow()
     {
         var context = new StubExecutionContext();

@@ -360,7 +360,7 @@ internal static class CSharpCellInstrumenter
                             || (IsByReference(symbol) && !IsDeclaredByFunctionAt(site, symbol)))
                             continue;
 
-                        Add(symbol.Name, type);
+                        Add(symbol.Name, type, IsByReference(symbol) ? ReadUnlessNullReference(symbol.Name) : null);
                     }
                 }
             }
@@ -461,6 +461,9 @@ internal static class CSharpCellInstrumenter
         // C# lets only the function that declares a by-reference variable read it.
         private static bool IsByReference(ISymbol symbol)
             => symbol is IParameterSymbol { RefKind: not RefKind.None } or ILocalSymbol { IsRef: true };
+
+        private static string ReadUnlessNullReference(string name)
+            => $"global::System.Runtime.CompilerServices.Unsafe.IsNullRef(in @{name}) ? null : (object)@{name}";
 
         private bool IsDeclaredByFunctionAt(SyntaxNode site, ISymbol symbol)
             => SymbolEqualityComparer.Default.Equals(
