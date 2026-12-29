@@ -66,7 +66,7 @@ public sealed class CSharpKernelDebugTests
         // is declared on the line itself and has no value yet.
         CollectionAssert.AreEqual(
             new[] { "xs", "scaled", "offset", "factor" },
-            stop.Frames[0].Variables.Select(v => v.Name).ToArray());
+            VariableNames(stop));
         Assert.AreEqual("0.45", Variable(stop, "factor").Value);
         Assert.AreEqual("int[]", Variable(stop, "xs").TypeName);
     }
@@ -112,7 +112,7 @@ public sealed class CSharpKernelDebugTests
         var inFunction = session.Stops[2];
         CollectionAssert.AreEqual(
             new[] { "x", "basis", "offset", "factor" },
-            inFunction.Frames[0].Variables.Select(v => v.Name).ToArray());
+            VariableNames(inFunction));
         Assert.AreEqual("1", Variable(inFunction, "x").Value);
         Assert.AreEqual("20.45", Variable(inFunction, "basis").Value);
 
@@ -378,12 +378,12 @@ public sealed class CSharpKernelDebugTests
 
         // Inside a method of a type the cell declares, `this` is what there is to show.
         var inMethod = session.Stops.First(s => s.Frames[0].Name == "Scaler.Apply");
-        CollectionAssert.Contains(inMethod.Frames[0].Variables.Select(v => v.Name).ToArray(), "this");
+        CollectionAssert.Contains(VariableNames(inMethod), "this");
 
         // A value that cannot be boxed is left out rather than breaking the cell.
         var withSpan = session.Stops.Last(s => s.Frames[0].Name == "WithSpan");
-        CollectionAssert.DoesNotContain(withSpan.Frames[0].Variables.Select(v => v.Name).ToArray(), "buffer");
-        CollectionAssert.Contains(withSpan.Frames[0].Variables.Select(v => v.Name).ToArray(), "first");
+        CollectionAssert.DoesNotContain(VariableNames(withSpan), "buffer");
+        CollectionAssert.Contains(VariableNames(withSpan), "first");
 
         // A step into an awaited function still knows who called it once the await has run.
         var afterAwait = session.Stops.Last(s => s.Frames[0].Name == "LoadAsync");
@@ -692,7 +692,7 @@ public sealed class CSharpKernelDebugTests
         AssertNoError(outputs);
         Assert.AreEqual(1, session.Stops.Count);
         Assert.AreEqual(3, session.Stops[0].Frames[0].Line);
-        CollectionAssert.Contains(session.Stops[0].Frames[0].Variables.Select(v => v.Name).ToArray(), "a");
+        CollectionAssert.Contains(VariableNames(session.Stops[0]), "a");
     }
 
     [TestMethod]
@@ -1002,7 +1002,10 @@ public sealed class CSharpKernelDebugTests
     }
 
     private static string[] VariablesAt(FakeDebugSession session, int line)
-        => session.Stops.First(s => s.Frames[0].Line == line).Frames[0].Variables.Select(v => v.Name).ToArray();
+        => VariableNames(session.Stops.First(s => s.Frames[0].Line == line));
+
+    private static string[] VariableNames(DebugStop stop)
+        => stop.Frames[0].Variables.Select(v => v.Name).ToArray();
 
     private static DebugVariable Variable(DebugStop stop, string name)
         => stop.Frames[0].Variables.Single(v => v.Name == name);
