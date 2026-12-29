@@ -26,24 +26,6 @@ public sealed class CSharpKernelDebugTests
         Console.WriteLine($"max = {max:F3}");
         """;
 
-    private const string LambdaBesideAnOutParameter = """
-        using System.Collections.Generic;
-        bool TryTotal(List<int> xs, out int total)
-        {
-            total = 0;
-            var sum = 0;
-            xs.ForEach(x =>
-            {
-                sum += x;
-            });
-            total = sum;
-            return true;
-        }
-        var numbers = new List<int> { 1, 2, 3 };
-        var ok = TryTotal(numbers, out var t);
-        t
-        """;
-
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
 
     private CSharpKernel _kernel = null!;
@@ -410,26 +392,34 @@ public sealed class CSharpKernelDebugTests
     }
 
     [TestMethod]
-    public async Task ALambdaInAMethodWithAnOutParameter_LeavesTheCellsVariablesListed()
-    {
-        var context = new StubExecutionContext();
-        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 14);
-
-        AssertNoError(await _kernel.DebugAsync(LambdaBesideAnOutParameter, context, session));
-
-        CollectionAssert.AreEqual(new[] { "numbers" }, VariablesAt(session, line: 14));
-    }
-
-    [TestMethod]
     public async Task AnOutParameter_IsListedInItsOwnMethod_AndNotInALambdaInsideIt()
     {
-        var context = new StubExecutionContext();
-        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 8, 10);
+        const string cell = """
+            using System.Collections.Generic;
+            bool TryTotal(List<int> xs, out int total)
+            {
+                total = 0;
+                var sum = 0;
+                xs.ForEach(x =>
+                {
+                    sum += x;
+                });
+                total = sum;
+                return true;
+            }
+            var numbers = new List<int> { 1, 2, 3 };
+            var ok = TryTotal(numbers, out var t);
+            t
+            """;
 
-        AssertNoError(await _kernel.DebugAsync(LambdaBesideAnOutParameter, context, session));
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 8, 10, 14);
+
+        AssertNoError(await _kernel.DebugAsync(cell, context, session));
 
         CollectionAssert.AreEqual(new[] { "xs", "sum", "x" }, VariablesAt(session, line: 8));
         CollectionAssert.AreEqual(new[] { "xs", "total", "sum" }, VariablesAt(session, line: 10));
+        CollectionAssert.AreEqual(new[] { "numbers" }, VariablesAt(session, line: 14));
     }
 
     [DataTestMethod]
@@ -459,6 +449,32 @@ public sealed class CSharpKernelDebugTests
 
         CollectionAssert.AreEqual(new[] { "xs", "sum", "x" }, VariablesAt(session, line: 6));
         CollectionAssert.AreEqual(new[] { "start", "xs", "sum" }, VariablesAt(session, line: 8));
+    }
+
+    [TestMethod]
+    public async Task ARefParameter_IsNotListedInALocalFunctionOfItsMethod()
+    {
+        const string cell = """
+            int Bump(ref int value, int by)
+            {
+                int Twice()
+                {
+                    return by * 2;
+                }
+                value += Twice();
+                return value;
+            }
+            var ten = 10;
+            Bump(ref ten, 1)
+            """;
+
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 5, 7);
+
+        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+
+        CollectionAssert.AreEqual(new[] { "by" }, VariablesAt(session, line: 5));
+        CollectionAssert.AreEqual(new[] { "value", "by" }, VariablesAt(session, line: 7));
     }
 
     [TestMethod]
