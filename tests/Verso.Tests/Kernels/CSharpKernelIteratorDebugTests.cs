@@ -233,9 +233,11 @@ public sealed class CSharpKernelIteratorDebugTests
             var it = Outer().GetEnumerator();
             it.MoveNext();
             Consume(it)
-            """);
+            """, DebugResumeAction.StepOut);
 
-        Assert.AreEqual("Inner < Outer < Consume < cell", CallStack(session.Stops.Single()));
+        CollectionAssert.AreEqual(
+            new[] { "Inner < Outer < Consume < cell", "Outer < Consume < cell" },
+            session.Stops.Select(CallStack).ToArray());
     }
 
     [TestMethod]
