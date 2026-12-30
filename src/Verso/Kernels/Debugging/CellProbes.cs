@@ -83,12 +83,14 @@ public static class CellProbes
 public sealed class CellFrame : IDisposable
 {
     private bool _suspended;
+    private CellFrame? _returnTo;
 
     internal CellFrame(DebugUnit unit, int method, CellFrame? parent)
     {
         Unit = unit;
         Method = method;
         SetParent(parent);
+        _returnTo = parent;
     }
 
     internal DebugUnit Unit { get; }
@@ -126,7 +128,7 @@ public sealed class CellFrame : IDisposable
     public void Suspend()
     {
         _suspended = true;
-        CellProbes.SetCurrent(Parent);
+        CellProbes.SetCurrent(_returnTo);
     }
 
     /// <summary>
@@ -136,7 +138,8 @@ public sealed class CellFrame : IDisposable
     public void Resume()
     {
         _suspended = false;
-        SetParent(CellProbes.GetCurrent());
+        _returnTo = CellProbes.GetCurrent();
+        if (!LedTo(_returnTo)) SetParent(_returnTo);
         CellProbes.SetCurrent(this);
     }
 
@@ -146,7 +149,16 @@ public sealed class CellFrame : IDisposable
     /// </summary>
     public void Dispose()
     {
-        if (!_suspended) CellProbes.SetCurrent(Parent);
+        if (!_suspended) CellProbes.SetCurrent(_returnTo);
+    }
+
+    // An iterator can be advanced by an async call it started itself. Were that call to become its
+    // caller, the call stack would go round in a circle.
+    private bool LedTo(CellFrame? frame)
+    {
+        for (; frame is not null; frame = frame.Parent)
+            if (ReferenceEquals(frame, this)) return true;
+        return false;
     }
 
     private void SetParent(CellFrame? parent)

@@ -99,6 +99,41 @@ public sealed class CSharpKernelIteratorDebugTests
         Assert.AreEqual("Helper < Discard < cell", CallStack(session.Stops.Single()));
     }
 
+    [TestMethod]
+    [Timeout(20_000)] // a call stack that loops is never finished being read
+    public async Task AnIteratorAdvancedByAnAsyncCallItStarted_KeepsItsOwnCaller()
+    {
+        var session = await Debug("""
+            IEnumerator<int> it = null;
+            var gate = new TaskCompletionSource();
+            Task pump = null;
+            IEnumerable<int> Numbers()
+            {
+                pump = Pump();
+                yield return 1;
+                yield return 2; // stop
+            }
+            async Task Pump()
+            {
+                await gate.Task;
+                it.MoveNext();
+                Helper(it.Current);
+            }
+            int Helper(int v)
+            {
+                return v + 1; // stop
+            }
+            it = Numbers().GetEnumerator();
+            it.MoveNext();
+            gate.SetResult();
+            await pump;
+            """);
+
+        CollectionAssert.AreEqual(
+            new[] { "Numbers < cell", "Helper < Pump < Numbers < cell" },
+            session.Stops.Select(CallStack).ToArray());
+    }
+
     /// <summary>Debugs a cell with a breakpoint on each line marked <c>// stop</c>.</summary>
     private async Task<FakeDebugSession> Debug(string cell, params DebugResumeAction[] answers)
     {
