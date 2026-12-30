@@ -86,8 +86,7 @@ public sealed class CellFrame : IDisposable
     {
         Unit = unit;
         Method = method;
-        Parent = parent;
-        Depth = parent is null ? (method < 0 ? 0 : 1) : parent.Depth + 1;
+        SetParent(parent);
     }
 
     internal DebugUnit Unit { get; }
@@ -97,7 +96,7 @@ public sealed class CellFrame : IDisposable
 
     internal CellFrame? Parent { get; private set; }
 
-    internal int Depth { get; }
+    internal int Depth { get; private set; }
 
     /// <summary>The statement this frame last reached, which is where it sits while it waits on a call.</summary>
     internal int Probe { get; private set; } = -1;
@@ -130,12 +129,18 @@ public sealed class CellFrame : IDisposable
     /// </summary>
     public void Resume()
     {
-        Parent = CellProbes.GetCurrent();
+        SetParent(CellProbes.GetCurrent());
         CellProbes.SetCurrent(this);
     }
 
     /// <inheritdoc />
     public void Dispose() => CellProbes.SetCurrent(Parent);
+
+    private void SetParent(CellFrame? parent)
+    {
+        Parent = parent;
+        Depth = parent is null ? (Method < 0 ? 0 : 1) : parent.Depth + 1;
+    }
 }
 
 /// <summary>

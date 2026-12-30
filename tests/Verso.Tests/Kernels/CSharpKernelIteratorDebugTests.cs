@@ -46,6 +46,29 @@ public sealed class CSharpKernelIteratorDebugTests
         Assert.AreEqual("Helper < Consume < cell", CallStack(session.Stops.Single()));
     }
 
+    [TestMethod]
+    public async Task SteppingOverASecondCallersAdvance_StaysOutOfTheIterator()
+    {
+        var session = await Debug("""
+            IEnumerable<int> Numbers()
+            {
+                yield return 1;
+                yield return 2;
+            }
+            int Consume(IEnumerator<int> e)
+            {
+                e.MoveNext(); // stop
+                var second = e.Current;
+                return second;
+            }
+            var it = Numbers().GetEnumerator();
+            it.MoveNext();
+            Consume(it)
+            """, DebugResumeAction.StepOver);
+
+        CollectionAssert.AreEqual(new[] { "Consume 8", "Consume 9" }, session.Stops.Select(Where).ToArray());
+    }
+
     /// <summary>Debugs a cell with a breakpoint on each line marked <c>// stop</c>.</summary>
     private async Task<FakeDebugSession> Debug(string cell, params DebugResumeAction[] answers)
     {
@@ -64,4 +87,6 @@ public sealed class CSharpKernelIteratorDebugTests
 
     private static string CallStack(DebugStop stop)
         => string.Join(" < ", stop.Frames.Select(f => f.Name.Length == 0 ? "cell" : f.Name));
+
+    private static string Where(DebugStop stop) => $"{stop.Frames[0].Name} {stop.Frames[0].Line}";
 }
