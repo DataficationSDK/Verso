@@ -69,6 +69,36 @@ public sealed class CSharpKernelIteratorDebugTests
         CollectionAssert.AreEqual(new[] { "Consume 8", "Consume 9" }, session.Stops.Select(Where).ToArray());
     }
 
+    [TestMethod]
+    public async Task DisposingAnUnfinishedIterator_LeavesTheDisposersCallStackAlone()
+    {
+        var session = await Debug("""
+            IEnumerable<int> Numbers()
+            {
+                yield return 1;
+                yield return 2;
+            }
+            int Helper(int v)
+            {
+                return v + 1; // stop
+            }
+            void Advance(IEnumerator<int> e)
+            {
+                e.MoveNext();
+            }
+            int Discard(IEnumerator<int> e)
+            {
+                e.Dispose();
+                return Helper(1);
+            }
+            var it = Numbers().GetEnumerator();
+            Advance(it);
+            Discard(it)
+            """);
+
+        Assert.AreEqual("Helper < Discard < cell", CallStack(session.Stops.Single()));
+    }
+
     /// <summary>Debugs a cell with a breakpoint on each line marked <c>// stop</c>.</summary>
     private async Task<FakeDebugSession> Debug(string cell, params DebugResumeAction[] answers)
     {

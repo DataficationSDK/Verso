@@ -82,6 +82,8 @@ public static class CellProbes
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class CellFrame : IDisposable
 {
+    private bool _suspended;
+
     internal CellFrame(DebugUnit unit, int method, CellFrame? parent)
     {
         Unit = unit;
@@ -121,7 +123,11 @@ public sealed class CellFrame : IDisposable
     /// Called before an iterator hands a value to its consumer. The consumer runs next, and the
     /// functions it calls are its own callees rather than this iterator's.
     /// </summary>
-    public void Suspend() => CellProbes.SetCurrent(Parent);
+    public void Suspend()
+    {
+        _suspended = true;
+        CellProbes.SetCurrent(Parent);
+    }
 
     /// <summary>
     /// Called when an iterator is asked for its next value. Whoever asks is its caller from here
@@ -129,12 +135,19 @@ public sealed class CellFrame : IDisposable
     /// </summary>
     public void Resume()
     {
+        _suspended = false;
         SetParent(CellProbes.GetCurrent());
         CellProbes.SetCurrent(this);
     }
 
-    /// <inheritdoc />
-    public void Dispose() => CellProbes.SetCurrent(Parent);
+    /// <summary>
+    /// Marks the end of the function. An iterator let go of between two values has already handed
+    /// back to its consumer, and whoever lets go of it need not be whoever last advanced it.
+    /// </summary>
+    public void Dispose()
+    {
+        if (!_suspended) CellProbes.SetCurrent(Parent);
+    }
 
     private void SetParent(CellFrame? parent)
     {
