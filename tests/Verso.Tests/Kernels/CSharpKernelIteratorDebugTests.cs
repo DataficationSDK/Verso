@@ -134,6 +134,139 @@ public sealed class CSharpKernelIteratorDebugTests
             session.Stops.Select(CallStack).ToArray());
     }
 
+    [TestMethod]
+    public async Task SteppingOutOfAnIterator_StopsInWhoeverAdvancedIt()
+    {
+        var session = await Debug("""
+            IEnumerable<int> Numbers()
+            {
+                yield return 1;
+                yield return 2; // stop
+            }
+            int Consume(IEnumerator<int> e)
+            {
+                e.MoveNext();
+                return e.Current;
+            }
+            var it = Numbers().GetEnumerator();
+            it.MoveNext();
+            Consume(it)
+            """, DebugResumeAction.StepOut);
+
+        CollectionAssert.AreEqual(
+            new[] { "Numbers < Consume < cell", "Consume < cell" }, session.Stops.Select(CallStack).ToArray());
+        Assert.AreEqual("Consume 9", Where(session.Stops[1]));
+    }
+
+    [TestMethod]
+    public async Task AnIteratorStartedInOneCell_ShowsTheLaterCellThatAdvancesIt()
+    {
+        await Debug("""
+            IEnumerable<int> Numbers()
+            {
+                yield return 1;
+                yield return 2;
+            }
+            var it = Numbers().GetEnumerator();
+            it.MoveNext();
+            """);
+
+        var session = await Debug("""
+            int Helper(int v)
+            {
+                return v + 1; // stop
+            }
+            it.MoveNext();
+            Helper(it.Current)
+            """);
+
+        Assert.AreEqual("Helper < cell", CallStack(session.Stops.Single()));
+        Assert.AreEqual(6, session.Stops.Single().Frames[1].Line);
+    }
+
+    [TestMethod]
+    [DataRow("yield break;")]
+    [DataRow("throw new Exception();")]
+    public async Task AnIteratorThatEndsInASecondCaller_HandsBackToThatCaller(string ending)
+    {
+        var session = await Debug($$"""
+            IEnumerable<int> Numbers()
+            {
+                yield return 1;
+                {{ending}}
+            }
+            int Helper(int v)
+            {
+                return v + 1; // stop
+            }
+            int Consume(IEnumerator<int> e)
+            {
+                try { e.MoveNext(); } catch { }
+                return Helper(1);
+            }
+            var it = Numbers().GetEnumerator();
+            it.MoveNext();
+            Consume(it)
+            """);
+
+        Assert.AreEqual("Helper < Consume < cell", CallStack(session.Stops.Single()));
+    }
+
+    [TestMethod]
+    public async Task AnIteratorInsideAnother_ShowsTheWholeChainThatAdvancesIt()
+    {
+        var session = await Debug("""
+            IEnumerable<int> Inner()
+            {
+                yield return 1;
+                yield return 2; // stop
+            }
+            IEnumerable<int> Outer()
+            {
+                foreach (var x in Inner()) yield return x;
+            }
+            int Consume(IEnumerator<int> e)
+            {
+                e.MoveNext();
+                return e.Current;
+            }
+            var it = Outer().GetEnumerator();
+            it.MoveNext();
+            Consume(it)
+            """);
+
+        Assert.AreEqual("Inner < Outer < Consume < cell", CallStack(session.Stops.Single()));
+    }
+
+    [TestMethod]
+    public async Task AnAsyncIteratorAdvancedByASecondCaller_ShowsThatCaller()
+    {
+        var session = await Debug("""
+            async IAsyncEnumerable<int> Numbers()
+            {
+                yield return 1;
+                await Task.Yield();
+                yield return 2; // stop
+            }
+            int Helper(int v)
+            {
+                return v + 1; // stop
+            }
+            async Task<int> Consume(IAsyncEnumerator<int> e)
+            {
+                await e.MoveNextAsync();
+                return Helper(e.Current);
+            }
+            var it = Numbers().GetAsyncEnumerator();
+            await it.MoveNextAsync();
+            await Consume(it)
+            """);
+
+        CollectionAssert.AreEqual(
+            new[] { "Numbers < Consume < cell", "Helper < Consume < cell" },
+            session.Stops.Select(CallStack).ToArray());
+    }
+
     /// <summary>Debugs a cell with a breakpoint on each line marked <c>// stop</c>.</summary>
     private async Task<FakeDebugSession> Debug(string cell, params DebugResumeAction[] answers)
     {
