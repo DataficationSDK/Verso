@@ -267,6 +267,39 @@ public sealed class CSharpKernelIteratorDebugTests
             session.Stops.Select(CallStack).ToArray());
     }
 
+    [TestMethod]
+    public async Task BreakingOutOfNestedIterators_KeepsTheOuterOneInTheCallStack()
+    {
+        var session = await Debug("""
+            IEnumerable<int> Inner()
+            {
+                try
+                {
+                    yield return 1;
+                }
+                finally
+                {
+                    var closed = "inner"; // stop
+                }
+            }
+            IEnumerable<int> Outer()
+            {
+                try
+                {
+                    foreach (var x in Inner()) yield return x;
+                }
+                finally
+                {
+                    var closed = "outer";
+                }
+            }
+            foreach (var x in Outer()) break;
+            """, DebugResumeAction.StepOut);
+
+        CollectionAssert.AreEqual(
+            new[] { "Inner < Outer < cell", "Outer < cell" }, session.Stops.Select(CallStack).ToArray());
+    }
+
     /// <summary>Debugs a cell with a breakpoint on each line marked <c>// stop</c>.</summary>
     private async Task<FakeDebugSession> Debug(string cell, params DebugResumeAction[] answers)
     {
