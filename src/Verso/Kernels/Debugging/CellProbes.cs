@@ -83,6 +83,10 @@ public static class CellProbes
 public sealed class CellFrame : IDisposable
 {
     private bool _suspended;
+
+    // What was running when this frame was last entered. The same as Parent, except when an
+    // iterator is advanced by an async call it started itself: were that call to become its parent,
+    // the call stack would go round in a circle.
     private CellFrame? _returnTo;
 
     internal CellFrame(DebugUnit unit, int method, CellFrame? parent)
@@ -146,7 +150,7 @@ public sealed class CellFrame : IDisposable
 
         // The caller is usually the same as last time, and iterators can be nested deeply enough
         // that walking the whole call stack for every value would show.
-        if (ReferenceEquals(_returnTo, Parent) || !LedTo(_returnTo)) SetParent(_returnTo);
+        if (ReferenceEquals(_returnTo, Parent) || !IsInCallStackOf(_returnTo)) SetParent(_returnTo);
 
         CellProbes.SetCurrent(this);
     }
@@ -160,9 +164,7 @@ public sealed class CellFrame : IDisposable
         if (!_suspended) CellProbes.SetCurrent(_returnTo);
     }
 
-    // An iterator can be advanced by an async call it started itself. Were that call to become its
-    // caller, the call stack would go round in a circle.
-    private bool LedTo(CellFrame? frame)
+    private bool IsInCallStackOf(CellFrame? frame)
     {
         for (; frame is not null; frame = frame.Parent)
             if (ReferenceEquals(frame, this)) return true;
