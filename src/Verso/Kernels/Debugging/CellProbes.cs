@@ -98,8 +98,12 @@ public sealed class CellFrame : IDisposable
     /// <summary>Index into the unit's function names, or -1 for code outside any function.</summary>
     internal int Method { get; }
 
+    private bool IsOutsideAnyFunction => Method < 0;
+
+    /// <summary>The caller the call stack shows, or null when nothing in a cell called this.</summary>
     internal CellFrame? Parent { get; private set; }
 
+    /// <summary>How many calls deep this frame is, which is what tells a step over from a step into.</summary>
     internal int Depth { get; private set; }
 
     /// <summary>The statement this frame last reached, which is where it sits while it waits on a call.</summary>
@@ -164,7 +168,7 @@ public sealed class CellFrame : IDisposable
     private void SetParent(CellFrame? parent)
     {
         Parent = parent;
-        Depth = parent is null ? (Method < 0 ? 0 : 1) : parent.Depth + 1;
+        Depth = parent is null ? (IsOutsideAnyFunction ? 0 : 1) : parent.Depth + 1;
     }
 }
 
