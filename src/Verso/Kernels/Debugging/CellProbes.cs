@@ -143,7 +143,11 @@ public sealed class CellFrame : IDisposable
     {
         _suspended = false;
         _returnTo = CellProbes.GetCurrent();
-        if (!LedTo(_returnTo)) SetParent(_returnTo);
+
+        // The caller is usually the same as last time, and iterators can be nested deeply enough
+        // that walking the whole call stack for every value would show.
+        if (ReferenceEquals(_returnTo, Parent) || !LedTo(_returnTo)) SetParent(_returnTo);
+
         CellProbes.SetCurrent(this);
     }
 
