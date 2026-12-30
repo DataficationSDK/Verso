@@ -48,6 +48,8 @@ public static class CellProbes
         return frame;
     }
 
+    internal static CellFrame? GetCurrent() => Current.Value;
+
     internal static void SetCurrent(CellFrame? frame) => Current.Value = frame;
 
     internal static int Register(DebugUnit unit)
@@ -93,7 +95,7 @@ public sealed class CellFrame : IDisposable
     /// <summary>Index into the unit's function names, or -1 for code outside any function.</summary>
     internal int Method { get; }
 
-    internal CellFrame? Parent { get; }
+    internal CellFrame? Parent { get; private set; }
 
     internal int Depth { get; }
 
@@ -123,9 +125,14 @@ public sealed class CellFrame : IDisposable
     public void Suspend() => CellProbes.SetCurrent(Parent);
 
     /// <summary>
-    /// Called when an iterator is asked for its next value.
+    /// Called when an iterator is asked for its next value. Whoever asks is its caller from here
+    /// on, which need not be whoever asked for the value before.
     /// </summary>
-    public void Resume() => CellProbes.SetCurrent(this);
+    public void Resume()
+    {
+        Parent = CellProbes.GetCurrent();
+        CellProbes.SetCurrent(this);
+    }
 
     /// <inheritdoc />
     public void Dispose() => CellProbes.SetCurrent(Parent);

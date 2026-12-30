@@ -1,0 +1,67 @@
+using Verso.Kernels;
+using Verso.Testing.Fakes;
+using Verso.Testing.Stubs;
+
+namespace Verso.Tests.Kernels;
+
+[TestClass]
+[DoNotParallelize] // Console.Out is process-wide
+public sealed class CSharpKernelIteratorDebugTests
+{
+    private CSharpKernel _kernel = null!;
+
+    [TestInitialize]
+    public async Task Setup()
+    {
+        _kernel = new CSharpKernel();
+        await _kernel.InitializeAsync();
+    }
+
+    [TestCleanup]
+    public async Task Cleanup() => await _kernel.DisposeAsync();
+
+    [TestMethod]
+    public async Task AnIteratorAdvancedByASecondCaller_LeavesThatCallerInTheCallStack()
+    {
+        var session = await Debug("""
+            IEnumerable<int> Numbers()
+            {
+                yield return 1;
+                yield return 2;
+            }
+            int Helper(int v)
+            {
+                return v + 1; // stop
+            }
+            int Consume(IEnumerator<int> e)
+            {
+                e.MoveNext();
+                return Helper(e.Current);
+            }
+            var it = Numbers().GetEnumerator();
+            it.MoveNext();
+            Consume(it)
+            """);
+
+        Assert.AreEqual("Helper < Consume < cell", CallStack(session.Stops.Single()));
+    }
+
+    /// <summary>Debugs a cell with a breakpoint on each line marked <c>// stop</c>.</summary>
+    private async Task<FakeDebugSession> Debug(string cell, params DebugResumeAction[] answers)
+    {
+        var context = new StubExecutionContext();
+        var marked = cell.Split('\n')
+            .Select((text, index) => (text, line: index + 1))
+            .Where(l => l.text.Contains("// stop"))
+            .Select(l => l.line);
+        var session = new FakeDebugSession(answers).SetBreakpoints(context.CellId, marked.ToArray());
+
+        var outputs = await _kernel.DebugAsync(cell, context, session);
+
+        Assert.IsFalse(outputs.Any(o => o.IsError), outputs.FirstOrDefault(o => o.IsError)?.Content);
+        return session;
+    }
+
+    private static string CallStack(DebugStop stop)
+        => string.Join(" < ", stop.Frames.Select(f => f.Name.Length == 0 ? "cell" : f.Name));
+}
