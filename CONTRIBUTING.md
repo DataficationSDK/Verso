@@ -75,6 +75,16 @@ By making a contribution to this project, I certify that:
     this project or the open source license(s) involved.
 ```
 
+## AI-Assisted Contributions
+
+Contributions written with the help of AI tools are welcome, and disclosing that AI was used is not required. A change is reviewed to the same standard however it was written, and the person submitting it is responsible for all of it.
+
+- **Own the change.** Read every line, run the tests, and be ready to explain and revise what you submit.
+- **Use it for real.** An AI tool will test its own work, but nothing beats real usage, so smoke test the change by hand and use it the way you would day to day. Verso has three front ends: the VS Code extension, the standalone Blazor Server web app (`Verso.Blazor`), and the CLI, which includes `verso serve`. A generated change can easily account for one and miss another, so try it in each one it could affect.
+- **Know where it came from.** Make sure nothing generated brings in code you do not have the right to submit under the project's MIT license.
+
+The sign-off stays with you. A tool cannot certify the Developer Certificate of Origin, so every commit must still be signed off by a real person with a real name and a reachable email address. That person is the author of record and is accountable for the contribution.
+
 ## Writing a Message
 
 Verso's interface is translated, so a new string usually belongs in a resource file rather than
