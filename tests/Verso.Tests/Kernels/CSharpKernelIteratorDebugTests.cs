@@ -300,6 +300,37 @@ public sealed class CSharpKernelIteratorDebugTests
             new[] { "Inner < Outer < cell", "Outer < cell" }, session.Stops.Select(CallStack).ToArray());
     }
 
+    [TestMethod]
+    public async Task AnIteratorThatEndsInAnAsyncCallItStarted_HandsBackToThatCall()
+    {
+        var session = await Debug("""
+            IEnumerator<int> it = null;
+            var gate = new TaskCompletionSource();
+            Task pump = null;
+            IEnumerable<int> Numbers()
+            {
+                pump = Pump();
+                yield return 1;
+            }
+            async Task Pump()
+            {
+                await gate.Task;
+                it.MoveNext();
+                Helper(1);
+            }
+            int Helper(int v)
+            {
+                return v + 1; // stop
+            }
+            it = Numbers().GetEnumerator();
+            it.MoveNext();
+            gate.SetResult();
+            await pump;
+            """);
+
+        Assert.AreEqual("Helper < Pump < Numbers < cell", CallStack(session.Stops.Single()));
+    }
+
     /// <summary>Debugs a cell with a breakpoint on each line marked <c>// stop</c>.</summary>
     private async Task<FakeDebugSession> Debug(string cell, params DebugResumeAction[] answers)
     {
