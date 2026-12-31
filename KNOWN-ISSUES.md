@@ -11,7 +11,7 @@
 | [VERSO-005](#verso-005-jupyter-f-import-share-uses-untyped-variable-binding) | Jupyter F# import `#!share` uses untyped variable binding | Open | Verso.FSharp |
 | [VERSO-006](#verso-006-blazor-wasm-webview-fails-to-initialize-in-github-codespaces) | Blazor WASM webview fails to initialize in GitHub Codespaces | Mitigated | Verso.VSCode |
 | [VERSO-007](#verso-007-object-tree-view-can-produce-oversized-output-for-complex-framework-types) | Object tree view can produce oversized output for complex framework types | Mitigated | Verso |
-| [VERSO-008](#verso-008-c-variables-list-is-empty-at-every-stop-in-a-cell-that-has-a-lambda-inside-a-method-with-a-ref-out-or-in-parameter) | C# Variables list is empty at every stop in a cell that has a lambda inside a method with a `ref`, `out` or `in` parameter | Open | Verso |
+| [VERSO-008](#verso-008-c-variables-list-is-empty-at-every-stop-in-a-cell-that-has-a-lambda-inside-a-method-with-a-ref-out-or-in-parameter) | C# Variables list is empty at every stop in a cell that has a lambda inside a method with a `ref`, `out` or `in` parameter | Fixed | Verso |
 | [VERSO-009](#verso-009-a-c-iterator-advanced-from-two-places-loses-a-caller-from-the-call-stack-and-misleads-step-over) | A C# iterator advanced from two places loses a caller from the call stack and misleads Step Over | Open | Verso |
 
 ---
@@ -258,15 +258,16 @@ Framework types with useful members but an unhelpful `ToString()` lose informati
 
 | | |
 |---|---|
-| **Status** | Open |
+| **Status** | Fixed |
 | **Affected** | Verso (C# kernel, cell debugging) |
 | **Severity** | Low |
+| **Fixed in** | `CSharpCellInstrumenter.cs` |
 
-### Symptom
+### Symptom (historical)
 
-With debugging on, a C# cell stops at its breakpoints as usual, but the Debug panel's Variables list is empty at every stop in that cell, including stops on lines far from the cause. Breakpoints, stepping, and the call stack are unaffected, and nothing in the panel says why the list is empty.
+With debugging on, a C# cell stopped at its breakpoints as usual, but the Debug panel's Variables list was empty at every stop in that cell, including stops on lines far from the cause. Breakpoints, stepping, and the call stack were unaffected, and nothing in the panel said why the list was empty.
 
-It happens when the cell declares a method that takes a `ref`, `out` or `in` parameter and that method contains a lambda or local function with a statement body:
+It happened when the cell declared a method that takes a `ref`, `out` or `in` parameter and that method contained a lambda or local function with a statement body:
 
 ```csharp
 bool TryTotal(List<int> xs, out int total)
@@ -282,11 +283,19 @@ bool TryTotal(List<int> xs, out int total)
 }
 ```
 
-### Root cause
+### Root cause (historical)
 
-The C# kernel prepares a cell for stopping by adding a check before each statement, and the check reads every variable in scope so the panel can show it. For a statement inside the lambda, that includes the enclosing method's `out` parameter, which C# does not allow a lambda to read (CS1628). The prepared cell does not compile, so the kernel prepares it again without the variable reads, and the whole cell runs that way.
+The C# kernel prepares a cell for stopping by adding a check before each statement, and the check reads every variable in scope so the panel can show it. For a statement inside the lambda, that included the enclosing method's `out` parameter, which C# does not allow a lambda to read (CS1628). The prepared cell did not compile, so the kernel prepared it again without the variable reads, and the whole cell ran that way.
 
-### Workaround
+### Resolution
+
+A variable that is passed or held by reference is now read only in the function that declares it. A stop inside the lambda lists everything else in scope and leaves that variable out, and every other stop in the cell keeps its full list.
+
+### Remaining limitation
+
+A few less common constructs can still empty the list in the same way. They are tracked in [#165](https://github.com/DataficationSDK/Verso/issues/165).
+
+### Workaround (pre-fix)
 
 Any one of these brings the list back:
 

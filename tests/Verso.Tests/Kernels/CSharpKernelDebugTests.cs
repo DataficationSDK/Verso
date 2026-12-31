@@ -66,7 +66,7 @@ public sealed class CSharpKernelDebugTests
         // is declared on the line itself and has no value yet.
         CollectionAssert.AreEqual(
             new[] { "xs", "scaled", "offset", "factor" },
-            stop.Frames[0].Variables.Select(v => v.Name).ToArray());
+            VariableNames(stop));
         Assert.AreEqual("0.45", Variable(stop, "factor").Value);
         Assert.AreEqual("int[]", Variable(stop, "xs").TypeName);
     }
@@ -112,7 +112,7 @@ public sealed class CSharpKernelDebugTests
         var inFunction = session.Stops[2];
         CollectionAssert.AreEqual(
             new[] { "x", "basis", "offset", "factor" },
-            inFunction.Frames[0].Variables.Select(v => v.Name).ToArray());
+            VariableNames(inFunction));
         Assert.AreEqual("1", Variable(inFunction, "x").Value);
         Assert.AreEqual("20.45", Variable(inFunction, "basis").Value);
 
@@ -378,17 +378,232 @@ public sealed class CSharpKernelDebugTests
 
         // Inside a method of a type the cell declares, `this` is what there is to show.
         var inMethod = session.Stops.First(s => s.Frames[0].Name == "Scaler.Apply");
-        CollectionAssert.Contains(inMethod.Frames[0].Variables.Select(v => v.Name).ToArray(), "this");
+        CollectionAssert.Contains(VariableNames(inMethod), "this");
 
         // A value that cannot be boxed is left out rather than breaking the cell.
         var withSpan = session.Stops.Last(s => s.Frames[0].Name == "WithSpan");
-        CollectionAssert.DoesNotContain(withSpan.Frames[0].Variables.Select(v => v.Name).ToArray(), "buffer");
-        CollectionAssert.Contains(withSpan.Frames[0].Variables.Select(v => v.Name).ToArray(), "first");
+        CollectionAssert.DoesNotContain(VariableNames(withSpan), "buffer");
+        CollectionAssert.Contains(VariableNames(withSpan), "first");
 
         // A step into an awaited function still knows who called it once the await has run.
         var afterAwait = session.Stops.Last(s => s.Frames[0].Name == "LoadAsync");
         Assert.AreEqual(29, afterAwait.Frames[0].Line);
         Assert.AreEqual(2, afterAwait.Frames.Count);
+    }
+
+    [TestMethod]
+    public async Task AnOutParameter_IsListedInItsOwnMethod_AndNotInALambdaInsideIt()
+    {
+        const string cell = """
+            using System.Collections.Generic;
+            bool TryTotal(List<int> xs, out int total)
+            {
+                total = 0;
+                var sum = 0;
+                xs.ForEach(x =>
+                {
+                    sum += x;
+                });
+                total = sum;
+                return true;
+            }
+            var numbers = new List<int> { 1, 2, 3 };
+            var ok = TryTotal(numbers, out var t);
+            t
+            """;
+
+        var session = await DebugWithBreakpoints(cell, 8, 10, 14);
+
+        CollectionAssert.AreEqual(new[] { "xs", "sum", "x" }, VariablesAt(session, line: 8));
+        CollectionAssert.AreEqual(new[] { "xs", "total", "sum" }, VariablesAt(session, line: 10));
+        CollectionAssert.AreEqual(new[] { "numbers" }, VariablesAt(session, line: 14));
+    }
+
+    [DataTestMethod]
+    [DataRow("ref")]
+    [DataRow("in")]
+    [DataRow("ref readonly")]
+    public async Task AParameterPassedByReference_IsListedInItsOwnMethod_AndNotInALambdaInsideIt(string modifier)
+    {
+        var cell = $$"""
+            int Total({{modifier}} int start, int[] xs)
+            {
+                var sum = 0;
+                Array.ForEach(xs, x =>
+                {
+                    sum += x;
+                });
+                return start + sum;
+            }
+            var ten = 10;
+            Total({{(modifier == "ref" ? "ref" : "in")}} ten, new[] { 1, 2 })
+            """;
+
+        var session = await DebugWithBreakpoints(cell, 6, 8);
+
+        CollectionAssert.AreEqual(new[] { "xs", "sum", "x" }, VariablesAt(session, line: 6));
+        CollectionAssert.AreEqual(new[] { "start", "xs", "sum" }, VariablesAt(session, line: 8));
+    }
+
+    [TestMethod]
+    public async Task ARefParameter_IsNotListedInALocalFunctionOfItsMethod()
+    {
+        const string cell = """
+            int Bump(ref int value, int by)
+            {
+                int Twice()
+                {
+                    return by * 2;
+                }
+                value += Twice();
+                return value;
+            }
+            var ten = 10;
+            Bump(ref ten, 1)
+            """;
+
+        var session = await DebugWithBreakpoints(cell, 5, 7);
+
+        CollectionAssert.AreEqual(new[] { "by" }, VariablesAt(session, line: 5));
+        CollectionAssert.AreEqual(new[] { "value", "by" }, VariablesAt(session, line: 7));
+    }
+
+    [TestMethod]
+    public async Task ARefLocal_IsListedWhereItIsDeclared_AndNotInALambdaBesideIt()
+    {
+        const string cell = """
+            int Bump(int[] xs)
+            {
+                ref var first = ref xs[0];
+                Func<int> count = () =>
+                {
+                    return xs.Length;
+                };
+                first += count();
+                return first;
+            }
+            Bump(new[] { 1, 2 })
+            """;
+
+        var session = await DebugWithBreakpoints(cell, 6, 8);
+
+        CollectionAssert.AreEqual(new[] { "xs" }, VariablesAt(session, line: 6));
+        CollectionAssert.AreEqual(new[] { "xs", "first", "count" }, VariablesAt(session, line: 8));
+    }
+
+    [TestMethod]
+    public async Task ALambdasOwnRefParameter_IsListedInThatLambda_AndNotInOneInsideIt()
+    {
+        const string cell = """
+            delegate int Bump(ref int value);
+            Bump bump = (ref int value) =>
+            {
+                Func<int> one = () =>
+                {
+                    return 1;
+                };
+                value += one();
+                return value;
+            };
+            var ten = 10;
+            bump(ref ten)
+            """;
+
+        var session = await DebugWithBreakpoints(cell, 6, 8);
+
+        CollectionAssert.AreEqual(Array.Empty<string>(), VariablesAt(session, line: 6));
+        CollectionAssert.AreEqual(new[] { "value", "one" }, VariablesAt(session, line: 8));
+    }
+
+    [TestMethod]
+    public async Task ARefLocalOutsideAnyFunction_IsListed()
+    {
+        const string cell = """
+            var xs = new[] { 1, 2 };
+            {
+                ref var first = ref xs[0];
+                first += 1;
+            }
+            xs[0]
+            """;
+
+        var session = await DebugWithBreakpoints(cell, 4);
+
+        CollectionAssert.AreEqual(new[] { "first", "xs" }, VariablesAt(session, line: 4));
+    }
+
+    [TestMethod]
+    public async Task APrimaryConstructorsInParameter_IsNotListedInAMethodOfTheType()
+    {
+        const string cell = """
+            class Offset(in int by)
+            {
+                private readonly int _by = by;
+                public int Apply(int value)
+                {
+                    return value + _by;
+                }
+            }
+            new Offset(10).Apply(1)
+            """;
+
+        var session = await DebugWithBreakpoints(cell, 6);
+
+        CollectionAssert.AreEqual(new[] { "value", "this" }, VariablesAt(session, line: 6));
+    }
+
+    [TestMethod]
+    public async Task ARefLocalThatRefersToNothing_DoesNotBreakTheCellWhenItStops()
+    {
+        const string cell = """
+            using System.Collections.Generic;
+            using System.Runtime.CompilerServices;
+            using System.Runtime.InteropServices;
+            int Find(Dictionary<string, int> ages, string name)
+            {
+                ref var age = ref CollectionsMarshal.GetValueRefOrNullRef(ages, name);
+                Func<int> missing = () =>
+                {
+                    return -1;
+                };
+                return Unsafe.IsNullRef(ref age) ? missing() : age;
+            }
+            Find(new Dictionary<string, int>(), "nobody")
+            """;
+
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 11);
+
+        var outputs = await _kernel.DebugAsync(cell, context, session);
+
+        AssertNoError(outputs);
+        Assert.AreEqual("-1", outputs[^1].Content);
+        Assert.AreEqual("null", Variable(session.Stops[0], "age").Value);
+    }
+
+    [DataTestMethod]
+    [DataRow("ref")]
+    [DataRow("in")]
+    [DataRow("ref readonly")]
+    public async Task AParameterThatRefersToNothing_DoesNotBreakTheCellWhenItStops(string modifier)
+    {
+        var cell = $$"""
+            using System.Runtime.CompilerServices;
+            int Read({{modifier}} int value)
+            {
+                return Unsafe.IsNullRef(in value) ? -1 : value;
+            }
+            Read({{(modifier == "ref" ? "ref" : "in")}} Unsafe.NullRef<int>())
+            """;
+
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 4);
+
+        var outputs = await _kernel.DebugAsync(cell, context, session);
+
+        AssertNoError(outputs);
+        Assert.AreEqual("-1", outputs[^1].Content);
+        Assert.AreEqual("null", Variable(session.Stops[0], "value").Value);
     }
 
     [TestMethod]
@@ -477,7 +692,7 @@ public sealed class CSharpKernelDebugTests
         AssertNoError(outputs);
         Assert.AreEqual(1, session.Stops.Count);
         Assert.AreEqual(3, session.Stops[0].Frames[0].Line);
-        CollectionAssert.Contains(session.Stops[0].Frames[0].Variables.Select(v => v.Name).ToArray(), "a");
+        CollectionAssert.Contains(VariableNames(session.Stops[0]), "a");
     }
 
     [TestMethod]
@@ -527,10 +742,7 @@ public sealed class CSharpKernelDebugTests
             copy.Amount
             """;
 
-        var context = new StubExecutionContext();
-        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 6, 11);
-
-        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+        var session = await DebugWithBreakpoints(cell, 6, 11);
 
         Assert.AreEqual(1, session.Stops.Count);
         Assert.AreEqual(11, session.Stops[0].Frames[0].Line);
@@ -780,6 +992,20 @@ public sealed class CSharpKernelDebugTests
         IEnumerator<int> IEnumerable<int>.GetEnumerator()
             => throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
     }
+
+    private async Task<FakeDebugSession> DebugWithBreakpoints(string cell, params int[] lines)
+    {
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, lines);
+        AssertNoError(await _kernel.DebugAsync(cell, context, session));
+        return session;
+    }
+
+    private static string[] VariablesAt(FakeDebugSession session, int line)
+        => VariableNames(session.Stops.First(s => s.Frames[0].Line == line));
+
+    private static string[] VariableNames(DebugStop stop)
+        => stop.Frames[0].Variables.Select(v => v.Name).ToArray();
 
     private static DebugVariable Variable(DebugStop stop, string name)
         => stop.Frames[0].Variables.Single(v => v.Name == name);
