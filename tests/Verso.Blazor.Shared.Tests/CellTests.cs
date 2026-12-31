@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Components.Web;
+
 namespace Verso.Blazor.Shared.Tests;
 
 [TestClass]
@@ -662,6 +664,43 @@ public sealed class CellTests : BunitTestContext
     private int RefreshAfterRunCallCount()
         => TestContext!.JSInterop.Invocations.Count(i => i.Identifier == "versoMonaco.refreshAfterRun");
 
+    // --- Type and language menus ---
+
+    [DataTestMethod]
+    [DataRow("type")]
+    [DataRow("lang")]
+    public async Task Menu_StaysOpen_WhenFocusMovesFromItsBadgeToAnOption(string menu)
+    {
+        var cut = RenderCell(CreateCodeCell("var x = 1;"));
+        cut.Find($".verso-cell-{menu}-badge").Click();
+
+        // What the browser reports when an option is pressed: focus leaves the badge, then lands
+        // on the option. The button may be held for any length of time after that.
+        var leaving = cut.Find($".verso-cell-{menu}-badge").FocusOutAsync(new FocusEventArgs());
+        await cut.Find($".verso-cell-{menu}-option").FocusInAsync(new FocusEventArgs());
+        await leaving;
+
+        Assert.AreEqual(1, cut.FindAll($".verso-cell-{menu}-popup").Count,
+            "The menu should outlive the move, or the option is gone before the button comes up.");
+    }
+
+    [DataTestMethod]
+    [DataRow("type")]
+    [DataRow("lang")]
+    public async Task Menu_Closes_WhenFocusLeavesIt(string menu)
+    {
+        var cut = RenderCell(CreateCodeCell("var x = 1;"));
+        cut.Find($".verso-cell-{menu}-badge").Click();
+
+        // Onto an option first, so that leaving from inside the menu is covered too.
+        var toOption = cut.Find($".verso-cell-{menu}-badge").FocusOutAsync(new FocusEventArgs());
+        await cut.Find($".verso-cell-{menu}-option").FocusInAsync(new FocusEventArgs());
+        await toOption;
+        await cut.Find($".verso-cell-{menu}-option").FocusOutAsync(new FocusEventArgs());
+
+        Assert.AreEqual(0, cut.FindAll($".verso-cell-{menu}-popup").Count);
+    }
+
     private IRenderedComponent<Cell> RenderCell(
         CellModel cell,
         bool isSelected = false,
@@ -682,6 +721,8 @@ public sealed class CellTests : BunitTestContext
         TestContext.JSInterop.SetupVoid("versoMonaco.refreshAfterRun", _ => true);
         TestContext.JSInterop.SetupVoid("versoMonaco.clearDiagnostics", _ => true);
         TestContext.JSInterop.SetupVoid("versoMonaco.setDiagnosticsSuspended", _ => true);
+        TestContext.JSInterop.SetupVoid("versoCellMenu.open", _ => true).SetVoidResult();
+        TestContext.JSInterop.SetupVoid("versoCellMenu.close", _ => true).SetVoidResult();
 
         return RenderComponent<Cell>(p => p
             .Add(c => c.CellData, cell)
