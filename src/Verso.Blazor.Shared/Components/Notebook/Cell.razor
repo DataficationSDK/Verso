@@ -55,7 +55,7 @@
 
     <div class="verso-cell-content">
         <div class="verso-cell-toolbar">
-            <div class="verso-cell-type-dropdown" @onfocusout="OnTypeDropdownFocusOut" tabindex="-1">
+            <div class="verso-cell-type-dropdown" @onfocusin="OnTypeDropdownFocusIn" @onfocusout="OnTypeDropdownFocusOut" tabindex="-1">
                 <button class="verso-cell-type-badge" @onclick="ToggleTypeDropdown" @ref="_typeBadgeRef"
                         aria-haspopup="true" aria-expanded="@(_showTypeDropdown ? "true" : "false")" aria-controls="@_typePopupId">
                     @GetCellTypeDisplayName(CellData.Type)
@@ -81,7 +81,7 @@
             </div>
             @if (CellData.Type == "code" && CellData.Language is not null)
             {
-                <div class="verso-cell-lang-dropdown" @onfocusout="OnLanguageDropdownFocusOut" tabindex="-1">
+                <div class="verso-cell-lang-dropdown" @onfocusin="OnLanguageDropdownFocusIn" @onfocusout="OnLanguageDropdownFocusOut" tabindex="-1">
                     <button class="verso-cell-lang-badge" @onclick="ToggleLanguageDropdown" @ref="_langBadgeRef"
                             aria-haspopup="true" aria-expanded="@(_showLanguageDropdown ? "true" : "false")" aria-controls="@_langPopupId">
                         @GetLanguageDisplayName(CellData.Language)
@@ -826,16 +826,28 @@
         };
     }
 
+    // How many times focus has moved into or out of each dropdown. Pressing an option moves focus
+    // from the badge to the option, which the browser reports as focus leaving and then, straight
+    // after, arriving. The leaving half waits a moment for the arriving half and closes the menu
+    // only if none came. Closing it regardless would remove the option from under a button that is
+    // still held down, and a press released over nothing never becomes a click.
+    private int _typeFocusMoves;
+    private int _languageFocusMoves;
+
     private void ToggleTypeDropdown()
     {
         _showTypeDropdown = !_showTypeDropdown;
         if (_showTypeDropdown) _showLanguageDropdown = false;
     }
 
+    private void OnTypeDropdownFocusIn() => _typeFocusMoves++;
+
     private async Task OnTypeDropdownFocusOut()
     {
+        var move = ++_typeFocusMoves;
         await Task.Delay(150);
-        _showTypeDropdown = false;
+        if (move == _typeFocusMoves)
+            _showTypeDropdown = false;
     }
 
     private async Task SelectCellType(string typeId)
@@ -851,10 +863,14 @@
         if (_showLanguageDropdown) _showTypeDropdown = false;
     }
 
+    private void OnLanguageDropdownFocusIn() => _languageFocusMoves++;
+
     private async Task OnLanguageDropdownFocusOut()
     {
+        var move = ++_languageFocusMoves;
         await Task.Delay(150);
-        _showLanguageDropdown = false;
+        if (move == _languageFocusMoves)
+            _showLanguageDropdown = false;
     }
 
     private async Task SelectLanguage(string languageId)

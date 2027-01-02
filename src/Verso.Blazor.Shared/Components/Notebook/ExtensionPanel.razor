@@ -185,7 +185,7 @@
                                             @if (r.Version is not null)
                                             {
                                                 var selected = SelectedVersion(r.Id, r.Version);
-                                                <div class="verso-marketplace-version-dropdown" @onfocusout="OnVersionDropdownFocusOut" tabindex="-1">
+                                                <div class="verso-marketplace-version-dropdown" @onfocusin="() => OnVersionDropdownFocusIn(r.Id)" @onfocusout="OnVersionDropdownFocusOut" tabindex="-1">
                                                     <button class="verso-marketplace-version-badge"
                                                             disabled="@_isBusy"
                                                             data-verso-tip="@UI.Marketplace_ChooseVersion"
@@ -324,6 +324,10 @@
     private readonly Dictionary<string, IReadOnlyList<string>> _versionCache = new(StringComparer.OrdinalIgnoreCase);
     private string? _openVersionDropdownId;
     private string? _loadingVersionsId;
+
+    // Counts focus leaving a version dropdown, focus arriving in the open one, and a dropdown being
+    // opened, so a pending close can tell whether it still applies.
+    private int _versionFocusMoves;
 
     private static readonly MarkupString Chevron = new(
         "<svg viewBox=\"0 0 16 16\" width=\"11\" height=\"11\" fill=\"none\" stroke=\"currentColor\" "
@@ -673,6 +677,10 @@
 
         _openVersionDropdownId = packageId;
 
+        // A quick click on this badge while another package's dropdown is open arrives before that
+        // dropdown's close has run. The close was meant for the other dropdown, so call it off.
+        _versionFocusMoves++;
+
         // Fetch the version list the first time this package's dropdown is opened.
         if (!_versionCache.ContainsKey(packageId))
             await LoadVersionsAsync(packageId, latest);
@@ -712,11 +720,24 @@
         _openVersionDropdownId = null;
     }
 
+    private void OnVersionDropdownFocusIn(string packageId)
+    {
+        // Focus arriving in another package's dropdown is no reason to keep this one open.
+        if (_openVersionDropdownId == packageId)
+            _versionFocusMoves++;
+    }
+
     private async Task OnVersionDropdownFocusOut()
     {
-        // Delay so a click on a version option registers before the popup closes (the option's
-        // onclick and this focusout race; the delay lets the selection win).
+        // Pressing a version moves focus from the badge to that option, reported as focus leaving
+        // and then, straight after, arriving. Wait a moment for the arrival and close only if none
+        // came: closing regardless would remove the option from under a button still held down, and
+        // the press would never become a click.
+        var move = ++_versionFocusMoves;
         await Task.Delay(150);
+        if (move != _versionFocusMoves)
+            return;
+
         _openVersionDropdownId = null;
         await InvokeAsync(StateHasChanged);
     }

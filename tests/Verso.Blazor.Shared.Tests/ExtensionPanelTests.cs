@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Components.Web;
 using Verso.Blazor.Shared.Resources;
 
 namespace Verso.Blazor.Shared.Tests;
@@ -216,6 +217,132 @@ public sealed class ExtensionPanelTests : BunitTestContext
 
         var ids = cut.FindAll(".verso-marketplace-row-id").Select(e => e.TextContent.Trim()).ToList();
         CollectionAssert.AreEqual(new[] { "Verso.Themes.Nord" }, ids);
+    }
+
+    // --- Choosing a version ---
+
+    [TestMethod]
+    public async Task VersionMenu_StaysOpen_WhenFocusMovesFromItsBadgeToAVersion()
+    {
+        _service.SearchResults = new List<PackageSearchResultDto>
+        {
+            new("Pkg.Available", "2.0.0", null, null, null, null, null, false)
+        };
+        var cut = RenderSearch("pkg");
+        cut.Find(".verso-marketplace-version-badge").Click();
+
+        // What the browser reports when a version is pressed: focus leaves the badge, then lands
+        // on the version. The button may be held for any length of time after that.
+        var leaving = cut.Find(".verso-marketplace-version-badge").FocusOutAsync(new FocusEventArgs());
+        await cut.Find(".verso-marketplace-version-option").FocusInAsync(new FocusEventArgs());
+        await leaving;
+
+        Assert.AreEqual(1, cut.FindAll(".verso-marketplace-version-popup").Count,
+            "The menu should outlive the move, or the version is gone before the button comes up.");
+
+        await cut.Find(".verso-marketplace-version-option").FocusOutAsync(new FocusEventArgs());
+        Assert.AreEqual(0, cut.FindAll(".verso-marketplace-version-popup").Count, "Leaving the menu should still close it.");
+    }
+
+    [TestMethod]
+    public async Task VersionMenu_Closes_WhenFocusMovesToAnotherPackagesBadge()
+    {
+        _service.SearchResults = new List<PackageSearchResultDto>
+        {
+            new("Pkg.One", "2.0.0", null, null, null, null, null, false),
+            new("Pkg.Two", "2.0.0", null, null, null, null, null, false)
+        };
+        var cut = RenderSearch("pkg");
+        cut.FindAll(".verso-marketplace-version-badge")[0].Click();
+
+        var leaving = cut.FindAll(".verso-marketplace-version-badge")[0].FocusOutAsync(new FocusEventArgs());
+        await cut.FindAll(".verso-marketplace-version-badge")[1].FocusInAsync(new FocusEventArgs());
+        await leaving;
+
+        Assert.AreEqual(0, cut.FindAll(".verso-marketplace-version-popup").Count);
+    }
+
+    [TestMethod]
+    public async Task VersionMenu_StaysOpen_WhenOpenedWhileAnotherPackagesMenuIsStillClosing()
+    {
+        _service.SearchResults = new List<PackageSearchResultDto>
+        {
+            new("Pkg.One", "2.0.0", null, null, null, null, null, false),
+            new("Pkg.Two", "2.0.0", null, null, null, null, null, false)
+        };
+        var cut = RenderSearch("pkg");
+        cut.FindAll(".verso-marketplace-version-badge")[0].Click();
+
+        // A quick click on the second package's badge: focus leaves the first menu and lands on
+        // that badge, and the click opens the second menu before the first has finished closing.
+        var leaving = cut.FindAll(".verso-marketplace-version-badge")[0].FocusOutAsync(new FocusEventArgs());
+        await cut.FindAll(".verso-marketplace-version-badge")[1].FocusInAsync(new FocusEventArgs());
+        cut.FindAll(".verso-marketplace-version-badge")[1].Click();
+        await leaving;
+
+        var menus = cut.FindAll(".verso-marketplace-version-dropdown");
+        Assert.IsNull(menus[0].QuerySelector(".verso-marketplace-version-popup"), "The first menu should be closed.");
+        Assert.IsNotNull(menus[1].QuerySelector(".verso-marketplace-version-popup"),
+            "The first menu's close should not take the second menu with it.");
+
+        await cut.FindAll(".verso-marketplace-version-badge")[1].FocusOutAsync(new FocusEventArgs());
+        Assert.AreEqual(0, cut.FindAll(".verso-marketplace-version-popup").Count, "Leaving the second menu should still close it.");
+    }
+
+    [TestMethod]
+    public async Task VersionMenu_Closes_WhenFocusPassesThroughAnotherPackageOnItsWayOut()
+    {
+        _service.SearchResults = new List<PackageSearchResultDto>
+        {
+            new("Pkg.One", "2.0.0", null, null, null, null, null, false),
+            new("Pkg.Two", "2.0.0", null, null, null, null, null, false)
+        };
+        var cut = RenderSearch("pkg");
+        cut.FindAll(".verso-marketplace-version-badge")[0].Click();
+
+        // Tab held down: focus leaves the open menu, lands on the next package's badge and leaves
+        // that as well, all before the first menu has closed.
+        var leavingFirst = cut.FindAll(".verso-marketplace-version-badge")[0].FocusOutAsync(new FocusEventArgs());
+        await cut.FindAll(".verso-marketplace-version-badge")[1].FocusInAsync(new FocusEventArgs());
+        var leavingSecond = cut.FindAll(".verso-marketplace-version-badge")[1].FocusOutAsync(new FocusEventArgs());
+        await leavingFirst;
+        await leavingSecond;
+
+        Assert.AreEqual(0, cut.FindAll(".verso-marketplace-version-popup").Count,
+            "Focus has left every version menu, so none should be left open.");
+    }
+
+    [TestMethod]
+    public async Task VersionMenu_Closes_WhenItsRowMovedWhileItWasOpen()
+    {
+        _service.SearchResults = new List<PackageSearchResultDto>
+        {
+            new("Pkg.One", "2.0.0", null, null, null, null, null, false),
+            new("Pkg.Two", "2.0.0", null, null, null, null, null, false)
+        };
+        var cut = RenderSearch("pkg");
+        cut.FindAll(".verso-marketplace-version-badge")[0].Click();
+
+        // A new search lists the same packages the other way round, so the badge that holds focus
+        // now stands in the other package's row.
+        _service.SearchResults = new List<PackageSearchResultDto>
+        {
+            new("Pkg.Two", "2.0.0", null, null, null, null, null, false),
+            new("Pkg.One", "2.0.0", null, null, null, null, null, false)
+        };
+        var searches = _service.SearchExtensionCalls.Count;
+        cut.Find(".verso-marketplace-input").Input("pkg.");
+        cut.WaitForAssertion(
+            () => Assert.IsTrue(_service.SearchExtensionCalls.Count > searches),
+            TimeSpan.FromSeconds(5));
+        cut.WaitForState(() => !cut.Markup.Contains("Searching..."), TimeSpan.FromSeconds(5));
+        var ids = cut.FindAll(".verso-marketplace-row-id").Select(e => e.TextContent.Trim()).ToList();
+        CollectionAssert.AreEqual(new[] { "Pkg.Two", "Pkg.One" }, ids);
+        Assert.AreEqual(1, cut.FindAll(".verso-marketplace-version-popup").Count, "The menu should still be open after the search.");
+
+        await cut.FindAll(".verso-marketplace-version-badge")[0].FocusOutAsync(new FocusEventArgs());
+
+        Assert.AreEqual(0, cut.FindAll(".verso-marketplace-version-popup").Count);
     }
 
     // --- What a package adds ---
