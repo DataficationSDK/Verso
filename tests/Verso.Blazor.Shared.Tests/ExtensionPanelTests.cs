@@ -289,6 +289,62 @@ public sealed class ExtensionPanelTests : BunitTestContext
         Assert.AreEqual(0, cut.FindAll(".verso-marketplace-version-popup").Count, "Leaving the second menu should still close it.");
     }
 
+    [TestMethod]
+    public async Task VersionMenu_Closes_WhenFocusPassesThroughAnotherPackageOnItsWayOut()
+    {
+        _service.SearchResults = new List<PackageSearchResultDto>
+        {
+            new("Pkg.One", "2.0.0", null, null, null, null, null, false),
+            new("Pkg.Two", "2.0.0", null, null, null, null, null, false)
+        };
+        var cut = RenderSearch("pkg");
+        cut.FindAll(".verso-marketplace-version-badge")[0].Click();
+
+        // Tab held down: focus leaves the open menu, lands on the next package's badge and leaves
+        // that as well, all before the first menu has closed.
+        var leavingFirst = cut.FindAll(".verso-marketplace-version-badge")[0].FocusOutAsync(new FocusEventArgs());
+        await cut.FindAll(".verso-marketplace-version-badge")[1].FocusInAsync(new FocusEventArgs());
+        var leavingSecond = cut.FindAll(".verso-marketplace-version-badge")[1].FocusOutAsync(new FocusEventArgs());
+        await leavingFirst;
+        await leavingSecond;
+
+        Assert.AreEqual(0, cut.FindAll(".verso-marketplace-version-popup").Count,
+            "Focus has left every version menu, so none should be left open.");
+    }
+
+    [TestMethod]
+    public async Task VersionMenu_Closes_WhenItsRowMovedWhileItWasOpen()
+    {
+        _service.SearchResults = new List<PackageSearchResultDto>
+        {
+            new("Pkg.One", "2.0.0", null, null, null, null, null, false),
+            new("Pkg.Two", "2.0.0", null, null, null, null, null, false)
+        };
+        var cut = RenderSearch("pkg");
+        cut.FindAll(".verso-marketplace-version-badge")[0].Click();
+
+        // A new search lists the same packages the other way round, so the badge that holds focus
+        // now stands in the other package's row.
+        _service.SearchResults = new List<PackageSearchResultDto>
+        {
+            new("Pkg.Two", "2.0.0", null, null, null, null, null, false),
+            new("Pkg.One", "2.0.0", null, null, null, null, null, false)
+        };
+        var searches = _service.SearchExtensionCalls.Count;
+        cut.Find(".verso-marketplace-input").Input("pkg.");
+        cut.WaitForAssertion(
+            () => Assert.IsTrue(_service.SearchExtensionCalls.Count > searches),
+            TimeSpan.FromSeconds(5));
+        cut.WaitForState(() => !cut.Markup.Contains("Searching..."), TimeSpan.FromSeconds(5));
+        var ids = cut.FindAll(".verso-marketplace-row-id").Select(e => e.TextContent.Trim()).ToList();
+        CollectionAssert.AreEqual(new[] { "Pkg.Two", "Pkg.One" }, ids);
+        Assert.AreEqual(1, cut.FindAll(".verso-marketplace-version-popup").Count, "The menu should still be open after the search.");
+
+        await cut.FindAll(".verso-marketplace-version-badge")[0].FocusOutAsync(new FocusEventArgs());
+
+        Assert.AreEqual(0, cut.FindAll(".verso-marketplace-version-popup").Count);
+    }
+
     // --- What a package adds ---
 
     [TestMethod]
