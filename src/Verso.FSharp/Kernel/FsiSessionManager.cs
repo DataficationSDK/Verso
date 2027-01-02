@@ -2,6 +2,7 @@ using FSharp.Compiler.CodeAnalysis;
 using Microsoft.FSharp.Core;
 using Verso.Abstractions;
 using Verso.FSharp.Kernel.Debugging;
+using Verso.Kernels.Debugging;
 using static FSharp.Compiler.Interactive.Shell;
 
 namespace Verso.FSharp.Kernel;

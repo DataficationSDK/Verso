@@ -1,3 +1,5 @@
+using Verso.Kernels.Debugging;
+
 namespace Verso.FSharp.Kernel.Debugging;
 
 /// <summary>
@@ -20,7 +22,8 @@ namespace Verso.FSharp.Kernel.Debugging;
 /// <c>()</c> as well as for a missing object.
 /// </param>
 internal sealed record FSharpProbeInfo(
-    int Line, int EndLine, int CompiledLine, int Function, string[] Names, string[] TypeNames, string[] NullTexts);
+    int Line, int EndLine, int CompiledLine, int Function, string[] Names, string[] TypeNames, string[] NullTexts)
+    : IDebugStatement;
 
 /// <summary>
 /// One function, lambda, or computation-expression body of a cell that a stop can be in.
@@ -34,7 +37,7 @@ internal sealed record FSharpFunctionInfo(string Name, int StartLine, int EndLin
 /// One F# cell compiled so that it can be paused: its statements, its functions, and which
 /// statements carry a breakpoint right now.
 /// </summary>
-internal sealed class FSharpDebugUnit
+internal sealed class FSharpDebugUnit : IDebugUnit
 {
     private bool[] _breaks;
     private FSharpDebugController _controller;
@@ -57,6 +60,8 @@ internal sealed class FSharpDebugUnit
 
     public FSharpProbeInfo[] Probes { get; private set; }
 
+    IDebugStatement[] IDebugUnit.Statements => Probes;
+
     public FSharpFunctionInfo[] Functions { get; private set; }
 
     /// <summary>
@@ -77,6 +82,13 @@ internal sealed class FSharpDebugUnit
 
     public void SetBreaks(bool[] breaks) => Volatile.Write(ref _breaks, breaks);
 
+    public void ClearBreaks()
+    {
+        var breaks = Breaks;
+        if (Array.IndexOf(breaks, true) >= 0)
+            SetBreaks(new bool[breaks.Length]);
+    }
+
     /// <summary>
     /// Whether the cell should stop before one of this unit's statements.
     /// </summary>
@@ -96,9 +108,7 @@ internal sealed class FSharpDebugUnit
     {
         Superseded = true;
         Source = null;
-        var breaks = Breaks;
-        if (Array.IndexOf(breaks, true) >= 0)
-            SetBreaks(new bool[breaks.Length]);
+        ClearBreaks();
     }
 
     /// <summary>
@@ -129,42 +139,5 @@ internal sealed class FSharpDebugUnit
                 best = function;
         }
         return best?.Name ?? "";
-    }
-
-    /// <summary>
-    /// Marks the statements a set of breakpoint lines lands on. A line with a statement starting on
-    /// it takes that statement. Otherwise a line inside a statement that spans several takes the
-    /// innermost such statement, and any other line takes the next statement below it.
-    /// </summary>
-    public static bool[] Bind(FSharpProbeInfo[] probes, IReadOnlyCollection<int> lines)
-    {
-        var breaks = new bool[probes.Length];
-        foreach (var line in lines)
-        {
-            var bound = -1;
-            var containing = -1;
-            var next = -1;
-
-            for (var i = 0; i < probes.Length; i++)
-            {
-                var probe = probes[i];
-                if (probe.Line == line)
-                {
-                    bound = i;
-                    break;
-                }
-
-                if (probe.Line < line && line <= probe.EndLine
-                    && (containing < 0 || probe.Line >= probes[containing].Line))
-                    containing = i;
-
-                if (probe.Line > line && (next < 0 || probe.Line < probes[next].Line))
-                    next = i;
-            }
-
-            if (bound < 0) bound = containing >= 0 ? containing : next;
-            if (bound >= 0) breaks[bound] = true;
-        }
-        return breaks;
     }
 }

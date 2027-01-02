@@ -1,14 +1,13 @@
-namespace Verso.FSharp.Kernel;
+namespace Verso.Kernels.Debugging;
 
 /// <summary>
 /// One of a running cell's console streams, collected as text until the kernel puts it in the cell.
-/// Used for debugged runs, where the text has to be read while the cell is stopped.
 /// </summary>
 /// <remarks>
 /// The text is normally read once, after the cell has ended. A cell stopped at a breakpoint has not
-/// ended, and the threads it started can still be writing, so reading the text then has to wait its
-/// turn between two writes. <see cref="ReadWhileRunning"/> does that by asking through the same
-/// writer the console holds, which takes calls one at a time.
+/// ended, and the threads it started can still be writing, so reading the text then has to wait
+/// its turn between two writes. <see cref="ReadWhileRunning"/> does that by asking through the
+/// same writer the console holds, which takes calls one at a time.
 /// </remarks>
 internal sealed class CellConsoleWriter : StringWriter
 {

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using Verso.Abstractions;
+using Verso.Kernels.Debugging;
 
 namespace Verso.FSharp.Kernel.Debugging;
 
@@ -42,11 +43,8 @@ internal sealed class FSharpDebugController
     // ToString the cell wrote, say) and that code must not try to stop in turn.
     [ThreadStatic] private static bool t_describing;
 
-    private readonly object _unitsLock = new();
-    private readonly List<FSharpDebugUnit> _units = new();
-
-    // Every unit this kernel ever created, adopted or not, so all of them can be cut loose.
-    private readonly List<FSharpDebugUnit> _created = new();
+    // The cells compiled so far, and the lock that guards them.
+    private readonly DebuggedCells _cells = new();
 
     // The assemblies F# Interactive emitted while running a prepared cell, and the cell each one
     // holds. Every one of them has the same name, so they are told apart by identity.
@@ -85,7 +83,7 @@ internal sealed class FSharpDebugController
         Guid cellId, string source, FSharpProbeInfo[] probes, FSharpFunctionInfo[] functions, out int handle)
     {
         var unit = new FSharpDebugUnit(this, cellId, source, probes, functions);
-        lock (_unitsLock) _created.Add(unit);
+        _cells.Add(unit);
         handle = FSharpCellProbes.Register(unit);
         return unit;
     }
@@ -96,59 +94,29 @@ internal sealed class FSharpDebugController
     /// </summary>
     public void Discard(FSharpDebugUnit unit)
     {
-        lock (_unitsLock) _created.Remove(unit);
+        _cells.Remove(unit);
         unit.Detach();
     }
 
     /// <summary>
-    /// Takes on a cell that is about to run. An earlier compilation of different text stops taking
-    /// breakpoints here, since the lines the user sees now belong to the newer text. An earlier
-    /// compilation of the same text goes on taking them until this run has finished: should the
-    /// run be stopped or fail, that earlier one is still the code in use, and its lines are still
-    /// the ones on screen.
+    /// Takes on a cell that is about to run, and gives it the breakpoints set in it. See
+    /// <see cref="DebuggedCells.Adopt"/> for what becomes of earlier compilations of the cell.
     /// </summary>
     public void Adopt(FSharpDebugUnit unit)
     {
-        lock (_unitsLock)
-        {
-            foreach (var earlier in _units)
-            {
-                if (earlier.CellId == unit.CellId && !earlier.Superseded && earlier.Source != unit.Source)
-                    earlier.Retire();
-            }
-            _units.Add(unit);
-        }
-
+        _cells.Adopt(unit);
         RebindBreakpoints();
     }
 
-    /// <summary>
-    /// Called when a run of a cell has finished and what it declared has replaced what earlier runs
-    /// of that cell declared. Those earlier compilations stop taking breakpoints.
-    /// </summary>
-    /// <param name="cellId">The cell that ran.</param>
-    /// <param name="unit">The compilation that ran, or <c>null</c> when the cell ran without checks.</param>
-    public void Completed(Guid cellId, FSharpDebugUnit? unit)
-    {
-        lock (_unitsLock)
-        {
-            foreach (var earlier in _units)
-            {
-                if (earlier.CellId == cellId && !earlier.Superseded && !ReferenceEquals(earlier, unit))
-                    earlier.Retire();
-            }
-        }
-    }
+    /// <inheritdoc cref="DebuggedCells.Completed"/>
+    public void Completed(Guid cellId, FSharpDebugUnit? unit) => _cells.Completed(cellId, unit);
 
     /// <summary>
     /// Called when a run ended early, stopped by the user or thrown out of. F# Interactive keeps
     /// nothing such a run declared, so its compilation is not the code in use and takes no more
     /// breakpoints.
     /// </summary>
-    public void Abandoned(FSharpDebugUnit unit)
-    {
-        lock (_unitsLock) unit.Retire();
-    }
+    public void Abandoned(FSharpDebugUnit unit) => _cells.Abandoned(unit);
 
     /// <summary>
     /// Starts a debugged run. Breakpoints are read now and again whenever they change.
@@ -267,29 +235,10 @@ internal sealed class FSharpDebugController
             _assemblies.Clear();
         }
 
-        lock (_unitsLock)
-        {
-            foreach (var unit in _created)
-                unit.Detach();
-            _created.Clear();
-            _units.Clear();
-        }
+        _cells.Release();
     }
 
-    private void RebindBreakpoints()
-    {
-        var session = _session;
-        if (session is null) return;
-
-        lock (_unitsLock)
-        {
-            foreach (var unit in _units)
-            {
-                if (unit.Superseded) continue;
-                unit.SetBreaks(FSharpDebugUnit.Bind(unit.Probes, session.GetBreakpoints(unit.CellId)));
-            }
-        }
-    }
+    private void RebindBreakpoints() => _cells.RebindBreakpoints(_session);
 
     /// <summary>
     /// Whether a step in progress ends at a statement of the given call. Once the run has been

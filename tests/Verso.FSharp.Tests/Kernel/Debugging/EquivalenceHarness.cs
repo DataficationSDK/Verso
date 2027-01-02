@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Verso.Abstractions;
 using Verso.FSharp.Kernel;
 using Verso.FSharp.Kernel.Debugging;
+using Verso.Kernels.Debugging;
 using Verso.Testing.Fakes;
 using Verso.Testing.Stubs;
 
