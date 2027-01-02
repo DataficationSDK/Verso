@@ -12,7 +12,7 @@
 | [VERSO-006](#verso-006-blazor-wasm-webview-fails-to-initialize-in-github-codespaces) | Blazor WASM webview fails to initialize in GitHub Codespaces | Mitigated | Verso.VSCode |
 | [VERSO-007](#verso-007-object-tree-view-can-produce-oversized-output-for-complex-framework-types) | Object tree view can produce oversized output for complex framework types | Mitigated | Verso |
 | [VERSO-008](#verso-008-c-variables-list-is-empty-at-every-stop-in-a-cell-that-has-a-lambda-inside-a-method-with-a-ref-out-or-in-parameter) | C# Variables list is empty at every stop in a cell that has a lambda inside a method with a `ref`, `out` or `in` parameter | Fixed | Verso |
-| [VERSO-009](#verso-009-a-c-iterator-advanced-from-two-places-loses-a-caller-from-the-call-stack-and-misleads-step-over) | A C# iterator advanced from two places loses a caller from the call stack and misleads Step Over | Open | Verso |
+| [VERSO-009](#verso-009-a-c-iterator-advanced-from-two-places-loses-a-caller-from-the-call-stack-and-misleads-step-over) | A C# iterator advanced from two places loses a caller from the call stack and misleads Step Over | Fixed | Verso |
 
 ---
 
@@ -311,24 +311,29 @@ Tracked in [#144](https://github.com/DataficationSDK/Verso/issues/144).
 
 | | |
 |---|---|
-| **Status** | Open |
+| **Status** | Fixed |
 | **Affected** | Verso (C# kernel, cell debugging) |
 | **Severity** | Low |
+| **Fixed in** | `CellProbes.cs` |
 
-### Symptom
+### Symptom (historical)
 
-A C# cell defines an iterator, a function that uses `yield`, and the iterator is advanced from more than one place: for example, the cell calls `MoveNext()` on it once and then hands the enumerator to a function that calls `MoveNext()` again. At a stop reached after the second advance:
+A C# cell defined an iterator, a function that uses `yield`, and the iterator was advanced from more than one place: for example, the cell called `MoveNext()` on it once and then handed the enumerator to a function that called `MoveNext()` again. At a stop reached after the second advance:
 
-- The call stack leaves out the function that made the second advance, and lists the functions it calls directly under the cell.
-- **Step over** on a line of that function can stop inside the function the line calls, as **Step into** would.
+- The call stack left out the function that made the second advance, and listed the functions it called directly under the cell.
+- **Step over** on a line of that function could stop inside the function the line called, as **Step into** would.
 
-An iterator that is only ever advanced from one place, which is what a `foreach` loop or a LINQ query over it does, is not affected.
+An iterator that is only ever advanced from one place, which is what a `foreach` loop or a LINQ query over it does, was not affected.
 
-### Root cause
+### Root cause (historical)
 
-The debugger notes who called an iterator when its body first starts running, and goes back to that note each time the iterator yields. When a later advance comes from a different caller, the note is out of date: the debugger takes the first caller to be the current one, so the real caller drops out of the stack and the calls it makes are counted one level too shallow.
+The debugger noted who called an iterator when its body first started running, and went back to that note each time the iterator yielded. When a later advance came from a different caller, the note was out of date: the debugger took the first caller to be the current one, so the real caller dropped out of the stack and the calls it made were counted one level too shallow.
 
-### Workaround
+### Resolution
+
+The debugger now notes who is advancing an iterator each time it is asked for a value, rather than only the first time, and an iterator that is disposed before it finishes leaves the call stack as it is.
+
+### Workaround (pre-fix)
 
 Consume the iterator in one place while debugging, with a `foreach` loop or by copying it into a list with `ToList()` before passing it on. Where that is not practical, set a breakpoint on the line you want to reach and use **Continue** in place of **Step over**.
 

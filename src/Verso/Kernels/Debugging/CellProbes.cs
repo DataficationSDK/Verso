@@ -48,6 +48,8 @@ public static class CellProbes
         return frame;
     }
 
+    internal static CellFrame? GetCurrent() => Current.Value;
+
     internal static void SetCurrent(CellFrame? frame) => Current.Value = frame;
 
     internal static int Register(DebugUnit unit)
@@ -80,12 +82,19 @@ public static class CellProbes
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class CellFrame : IDisposable
 {
+    private bool _suspended;
+
+    // What was running when this frame was last entered. The same as Parent, except when an
+    // iterator is advanced by an async call it started itself: were that call to become its parent,
+    // the call stack would go round in a circle.
+    private CellFrame? _returnTo;
+
     internal CellFrame(DebugUnit unit, int method, CellFrame? parent)
     {
         Unit = unit;
         Method = method;
-        Parent = parent;
-        Depth = parent is null ? (method < 0 ? 0 : 1) : parent.Depth + 1;
+        SetParent(parent);
+        _returnTo = parent;
     }
 
     internal DebugUnit Unit { get; }
@@ -93,9 +102,13 @@ public sealed class CellFrame : IDisposable
     /// <summary>Index into the unit's function names, or -1 for code outside any function.</summary>
     internal int Method { get; }
 
-    internal CellFrame? Parent { get; }
+    private bool IsOutsideAnyFunction => Method < 0;
 
-    internal int Depth { get; }
+    /// <summary>The caller the call stack shows, or null when nothing in a cell called this.</summary>
+    internal CellFrame? Parent { get; private set; }
+
+    /// <summary>How many calls deep this frame is, which is what tells a step over from a step into.</summary>
+    internal int Depth { get; private set; }
 
     /// <summary>The statement this frame last reached, which is where it sits while it waits on a call.</summary>
     internal int Probe { get; private set; } = -1;
@@ -120,15 +133,49 @@ public sealed class CellFrame : IDisposable
     /// Called before an iterator hands a value to its consumer. The consumer runs next, and the
     /// functions it calls are its own callees rather than this iterator's.
     /// </summary>
-    public void Suspend() => CellProbes.SetCurrent(Parent);
+    public void Suspend()
+    {
+        _suspended = true;
+        CellProbes.SetCurrent(_returnTo);
+    }
 
     /// <summary>
-    /// Called when an iterator is asked for its next value.
+    /// Called when an iterator is asked for its next value. Whoever asks is its caller from here
+    /// on, which need not be whoever asked for the value before.
     /// </summary>
-    public void Resume() => CellProbes.SetCurrent(this);
+    public void Resume()
+    {
+        _suspended = false;
+        _returnTo = CellProbes.GetCurrent();
 
-    /// <inheritdoc />
-    public void Dispose() => CellProbes.SetCurrent(Parent);
+        // The caller is usually the same as last time, and iterators can be nested deeply enough
+        // that walking the whole call stack for every value would show.
+        if (ReferenceEquals(_returnTo, Parent) || !IsInCallStackOf(_returnTo)) SetParent(_returnTo);
+
+        CellProbes.SetCurrent(this);
+    }
+
+    /// <summary>
+    /// Marks the end of the function. An iterator let go of between two values has already handed
+    /// back to its consumer, and whoever lets go of it need not be whoever last advanced it.
+    /// </summary>
+    public void Dispose()
+    {
+        if (!_suspended) CellProbes.SetCurrent(_returnTo);
+    }
+
+    private bool IsInCallStackOf(CellFrame? frame)
+    {
+        for (; frame is not null; frame = frame.Parent)
+            if (ReferenceEquals(frame, this)) return true;
+        return false;
+    }
+
+    private void SetParent(CellFrame? parent)
+    {
+        Parent = parent;
+        Depth = parent is null ? (IsOutsideAnyFunction ? 0 : 1) : parent.Depth + 1;
+    }
 }
 
 /// <summary>
