@@ -251,9 +251,11 @@ internal static class FSharpValueDescriber
             return;
         }
 
-        if (depth > MaxDepth && !type.IsPrimitive && item is not string && !TryAppendCaseWithoutFields(text, item, type))
+        // Too deep to show, except for a union case that is nothing but its name.
+        if (depth > MaxDepth && !type.IsPrimitive && item is not string)
         {
-            text.Append("...");
+            if (!TryAppendCaseWithoutFields(text, item, type))
+                text.Append("...");
             return;
         }
 

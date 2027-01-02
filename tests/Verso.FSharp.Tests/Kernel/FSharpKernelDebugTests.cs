@@ -1506,6 +1506,28 @@ public sealed class FSharpKernelDebugTests
         Assert.AreEqual("(None, Some 3)", Variable(session.Stops[0], "pair").Value);
     }
 
+    [TestMethod]
+    public async Task AUnionCaseWithoutFields_IsShownOnce_HoweverDeepItSits()
+    {
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 6);
+
+        AssertNoError(await _kernel.DebugAsync(
+            Cell(
+                "type Colour = Red | Green | Mixed of int",
+                "let paint = [ (1, [ Red; Green ]) ]",
+                "let nested = [ [ [ Red ] ] ]",
+                "let mixed = [ (1, [ Mixed 2; Green ]) ]",
+                "let keyed = Map [ (1, [ Red ]) ]",
+                "paint.Length"),
+            context, session));
+
+        Assert.AreEqual("[(1, [Red; Green])]", Variable(session.Stops[0], "paint").Value);
+        Assert.AreEqual("[[[Red]]]", Variable(session.Stops[0], "nested").Value);
+        Assert.AreEqual("[(1, [...; Green])]", Variable(session.Stops[0], "mixed").Value);
+        Assert.AreEqual("map [(1, [Red])]", Variable(session.Stops[0], "keyed").Value);
+    }
+
     private static string LinesIn(string? stackTrace)
         => string.Join(",", System.Text.RegularExpressions.Regex.Matches(stackTrace ?? "", @"input\.fsx:line \d+")
             .Select(m => m.Value).Distinct());
