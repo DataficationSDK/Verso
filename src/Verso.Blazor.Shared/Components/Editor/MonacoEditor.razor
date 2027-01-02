@@ -52,6 +52,8 @@
     private readonly string _elementId = $"monaco-{Guid.NewGuid():N}";
     private DotNetObjectReference<MonacoEditor>? _dotnetRef;
     private bool _initialized;
+    private bool _disposed;
+    private bool _valueChanged;
     private string? _lastSetValue;
     private string? _lastSetLanguage;
     private bool _lastSetDiagnosticsSuspended;
@@ -62,6 +64,14 @@
         if (firstRender)
         {
             _dotnetRef = DotNetObjectReference.Create(this);
+
+            // Recorded before the call rather than after it. Creating the editor is a round trip
+            // to the browser, and the parameters can change, or the user can type, before it ends.
+            _valueChanged = false;
+            _lastSetValue = Value;
+            _lastSetLanguage = Language;
+            _lastSetDiagnosticsSuspended = DiagnosticsSuspended;
+            _lastSetDebug = DebugSignature();
             await JS.InvokeVoidAsync("versoMonaco.create", _elementId, new
             {
                 value = Value,
@@ -71,21 +81,37 @@
                 debug = DebugState()
             }, _dotnetRef);
             _initialized = true;
-            _lastSetValue = Value;
-            _lastSetLanguage = Language;
-            _lastSetDiagnosticsSuspended = DiagnosticsSuspended;
-            _lastSetDebug = DebugSignature();
+
+            // Whatever changed in the meantime was held back, since there was no editor to send
+            // it to, and nothing else may come along to send it.
+            try
+            {
+                await SendChangesAsync();
+            }
+            catch (JSDisconnectedException) { }
         }
     }
 
     protected override async Task OnParametersSetAsync()
     {
-        if (!_initialized) return;
+        // Settled as the parameters arrive, because only then is Value known to be the notebook's
+        // latest. By the time it is sent the user may have typed something newer.
+        _valueChanged = Value != _lastSetValue;
 
-        if (Value != _lastSetValue)
+        if (_initialized)
+            await SendChangesAsync();
+    }
+
+    // Sends the editor whatever differs from what it was last given. Each value is recorded
+    // before its call is awaited, so two of these overlapping neither repeat nor lose a change:
+    // the one that resumes later compares against what the other has sent.
+    private async Task SendChangesAsync()
+    {
+        if (_valueChanged)
         {
+            _valueChanged = false;
             _lastSetValue = Value;
-            await JS.InvokeVoidAsync("versoMonaco.setValue", _elementId, Value);
+            await SendAsync("versoMonaco.setValue", Value);
         }
 
         // Guarded like setValue above: this method runs on every parent render (during Run All,
@@ -95,14 +121,14 @@
         if (Language != _lastSetLanguage)
         {
             _lastSetLanguage = Language;
-            await JS.InvokeVoidAsync("versoMonaco.setLanguage", _elementId, Language);
+            await SendAsync("versoMonaco.setLanguage", Language);
         }
 
         // Guarded for the same reason: the flag only flips when a run starts or ends.
         if (DiagnosticsSuspended != _lastSetDiagnosticsSuspended)
         {
             _lastSetDiagnosticsSuspended = DiagnosticsSuspended;
-            await JS.InvokeVoidAsync("versoMonaco.setDiagnosticsSuspended", _elementId, DiagnosticsSuspended);
+            await SendAsync("versoMonaco.setDiagnosticsSuspended", DiagnosticsSuspended);
         }
 
         // Guarded for the same reason, and compared by content: the lists are rebuilt whenever
@@ -111,9 +137,14 @@
         if (debug != _lastSetDebug)
         {
             _lastSetDebug = debug;
-            await JS.InvokeVoidAsync("versoMonaco.setDebugState", _elementId, DebugState());
+            await SendAsync("versoMonaco.setDebugState", DebugState());
         }
     }
+
+    // Sends nothing once the component is gone, which can happen during any of the calls above:
+    // the script side would start keeping state again for an editor that no longer exists.
+    private ValueTask SendAsync(string function, object? value)
+        => _disposed ? ValueTask.CompletedTask : JS.InvokeVoidAsync(function, _elementId, value);
 
     private object DebugState() => new
     {
@@ -166,6 +197,7 @@
     [JSInvokable]
     public async Task OnContentChanged(string newValue)
     {
+        _valueChanged = false;
         _lastSetValue = newValue;
         await ValueChanged.InvokeAsync(newValue);
         await OnValueChanged.InvokeAsync(newValue);
@@ -235,6 +267,7 @@
 
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
         if (_initialized)
         {
             try
