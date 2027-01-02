@@ -262,6 +262,33 @@ public sealed class ExtensionPanelTests : BunitTestContext
         Assert.AreEqual(0, cut.FindAll(".verso-marketplace-version-popup").Count);
     }
 
+    [TestMethod]
+    public async Task VersionMenu_StaysOpen_WhenOpenedWhileAnotherPackagesMenuIsStillClosing()
+    {
+        _service.SearchResults = new List<PackageSearchResultDto>
+        {
+            new("Pkg.One", "2.0.0", null, null, null, null, null, false),
+            new("Pkg.Two", "2.0.0", null, null, null, null, null, false)
+        };
+        var cut = RenderSearch("pkg");
+        cut.FindAll(".verso-marketplace-version-badge")[0].Click();
+
+        // A quick click on the second package's badge: focus leaves the first menu and lands on
+        // that badge, and the click opens the second menu before the first has finished closing.
+        var leaving = cut.FindAll(".verso-marketplace-version-badge")[0].FocusOutAsync(new FocusEventArgs());
+        await cut.FindAll(".verso-marketplace-version-badge")[1].FocusInAsync(new FocusEventArgs());
+        cut.FindAll(".verso-marketplace-version-badge")[1].Click();
+        await leaving;
+
+        var menus = cut.FindAll(".verso-marketplace-version-dropdown");
+        Assert.IsNull(menus[0].QuerySelector(".verso-marketplace-version-popup"), "The first menu should be closed.");
+        Assert.IsNotNull(menus[1].QuerySelector(".verso-marketplace-version-popup"),
+            "The first menu's close should not take the second menu with it.");
+
+        await cut.FindAll(".verso-marketplace-version-badge")[1].FocusOutAsync(new FocusEventArgs());
+        Assert.AreEqual(0, cut.FindAll(".verso-marketplace-version-popup").Count, "Leaving the second menu should still close it.");
+    }
+
     // --- What a package adds ---
 
     [TestMethod]

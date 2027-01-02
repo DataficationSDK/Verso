@@ -185,7 +185,7 @@
                                             @if (r.Version is not null)
                                             {
                                                 var selected = SelectedVersion(r.Id, r.Version);
-                                                <div class="verso-marketplace-version-dropdown" @onfocusin="() => OnVersionDropdownFocusIn(r.Id)" @onfocusout="OnVersionDropdownFocusOut" tabindex="-1">
+                                                <div class="verso-marketplace-version-dropdown" @onfocusin="() => OnVersionDropdownFocusIn(r.Id)" @onfocusout="() => OnVersionDropdownFocusOut(r.Id)" tabindex="-1">
                                                     <button class="verso-marketplace-version-badge"
                                                             disabled="@_isBusy"
                                                             data-verso-tip="@UI.Marketplace_ChooseVersion"
@@ -723,7 +723,7 @@
             _versionFocusMoves++;
     }
 
-    private async Task OnVersionDropdownFocusOut()
+    private async Task OnVersionDropdownFocusOut(string packageId)
     {
         // Pressing a version moves focus from the badge to that option, reported as focus leaving
         // and then, straight after, arriving. Wait a moment for the arrival and close only if none
@@ -732,6 +732,11 @@
         var move = ++_versionFocusMoves;
         await Task.Delay(150);
         if (move != _versionFocusMoves)
+            return;
+
+        // A quick click on another package's badge opens that package's dropdown during the wait.
+        // Close only the dropdown that focus left, and leave the newly opened one alone.
+        if (_openVersionDropdownId != packageId)
             return;
 
         _openVersionDropdownId = null;
