@@ -326,8 +326,26 @@ public sealed partial class FSharpKernel : ILanguageKernel, IExtensionSettings, 
             {
                 debug = _debug ??= new FSharpDebugController();
                 debugConsole = new DebugConsole(context);
-                result = await RunPausableAsync(code, processedCode, context, session, debugConsole, debug)
-                    .ConfigureAwait(false);
+                try
+                {
+                    result = await RunPausableAsync(code, processedCode, context, session, debugConsole, debug)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // The user stopped the cell. What it printed since it last stopped at a
+                    // breakpoint, or since it began, is not in the cell yet, and a cell that is
+                    // cancelled with debugging off keeps what it printed. The cell still has to end
+                    // as a stopped one when the host fails to take the text.
+                    try
+                    {
+                        debugConsole.ShowSoFar();
+                    }
+                    catch (Exception)
+                    {
+                    }
+                    throw;
+                }
             }
 
             // --- Detect newly loaded assemblies (FSI-native NuGet path) ---

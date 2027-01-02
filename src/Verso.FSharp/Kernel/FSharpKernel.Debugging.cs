@@ -343,7 +343,10 @@ public sealed partial class FSharpKernel
 
         public CellConsoleWriter Error { get; } = new();
 
-        /// <summary>Shows what the cell has written so far. Called on the thread that is stopping.</summary>
+        /// <summary>
+        /// Shows what the cell has written so far. Called on the thread that is stopping at a
+        /// breakpoint, and once more when the user has stopped the cell.
+        /// </summary>
         public void ShowSoFar()
         {
             _out.ShowSoFar();

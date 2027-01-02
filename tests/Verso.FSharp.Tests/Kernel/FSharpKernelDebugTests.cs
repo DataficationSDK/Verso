@@ -1277,6 +1277,77 @@ public sealed class FSharpKernelDebugTests
     }
 
     [TestMethod]
+    public async Task StoppingACellThatNeverStopped_KeepsWhatItPrinted()
+    {
+        using var cts = new CancellationTokenSource();
+        var context = new StubExecutionContext { CancellationToken = cts.Token };
+        var run = _kernel.DebugAsync(
+            Cell(
+                "printf \"out;\"",
+                "eprintf \"err;\"",
+                "Variables.Set(\"printed\", true)",
+                "while true do",
+                "    System.Threading.Thread.Sleep 1"),
+            context, new FakeDebugSession());
+
+        await WaitUntil(() => context.Variables.TryGet<bool>("printed", out var printed) && printed);
+        cts.Cancel();
+        await Assert.ThrowsExceptionAsync<OperationCanceledException>(() => run.WaitAsync(Patience));
+
+        CollectionAssert.AreEqual(
+            new[] { "out;", "err;" }, context.UpdatedOutputs.Select(u => u.Output.Content).ToArray());
+        Assert.AreEqual(0, context.WrittenOutputs.Count);
+    }
+
+    [TestMethod]
+    public async Task StoppingACellThatRanOnFromABreakpoint_KeepsWhatItPrintedSince()
+    {
+        using var cts = new CancellationTokenSource();
+        var context = new StubExecutionContext { CancellationToken = cts.Token };
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 2);
+        var run = _kernel.DebugAsync(
+            Cell(
+                "printf \"before;\"",
+                "let a = 1",
+                "printf \"after;\"",
+                "Variables.Set(\"printed\", true)",
+                "while true do",
+                "    System.Threading.Thread.Sleep 1"),
+            context, session);
+
+        await WaitUntil(() => context.Variables.TryGet<bool>("printed", out var printed) && printed);
+        cts.Cancel();
+        await Assert.ThrowsExceptionAsync<OperationCanceledException>(() => run.WaitAsync(Patience));
+
+        // The block shown at the breakpoint grew; the text is not in the cell a second time.
+        CollectionAssert.AreEqual(
+            new[] { "before;", "before;after;" }, context.UpdatedOutputs.Select(u => u.Output.Content).ToArray());
+        Assert.AreEqual(1, context.UpdatedOutputs.Select(u => u.OutputBlockId).Distinct().Count());
+        Assert.AreEqual(0, context.WrittenOutputs.Count);
+    }
+
+    [TestMethod]
+    public async Task StoppingAStoppedCell_KeepsWhatItPrintsAsItEnds()
+    {
+        using var cts = new CancellationTokenSource();
+        var context = new StubExecutionContext { CancellationToken = cts.Token };
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 3);
+        session.OnStop = _ => cts.Cancel();
+
+        await Assert.ThrowsExceptionAsync<OperationCanceledException>(
+            () => _kernel.DebugAsync(
+                Cell(
+                    "printf \"before;\"",
+                    "try",
+                    "    let a = 1",
+                    "    printf \"never;\"",
+                    "finally printf \"tidied;\""),
+                context, session));
+
+        Assert.AreEqual("before;tidied;", context.UpdatedOutputs[^1].Output.Content);
+    }
+
+    [TestMethod]
     public async Task StoppingARerunOfACell_LeavesItsBreakpointsWorking()
     {
         const string defining = "let compute x =\n    let y = x * 2\n    y\nlet first = compute 1";
