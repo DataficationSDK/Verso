@@ -334,6 +334,84 @@ public sealed class FSharpKernelDebugTests
             string.Join(" <- ", frames));
     }
 
+    private static string Calls(DebugStop stop)
+        => string.Join(" <- ", stop.Frames.Select(f => (f.Name.Length == 0 ? "cell" : f.Name) + " " + f.Line));
+
+    [TestMethod]
+    public async Task TheCallStack_ShowsARecursiveFunctionOncePerCall()
+    {
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 4);
+        AssertNoError(await _kernel.DebugAsync(
+            Cell(
+                "let rec fact n =",
+                "    if n <= 1 then",
+                "        let one = 1",
+                "        one",
+                "    else",
+                "        n * fact (n - 1)",
+                "fact 5"),
+            context, session));
+
+        Assert.AreEqual(
+            "fact 4 <- fact 6 <- fact 6 <- fact 6 <- fact 6 <- cell 7",
+            Calls(session.Stops.Single()));
+
+        // On one line, every call is waiting on the line the cell is stopped at.
+        var oneLine = new StubExecutionContext();
+        session = new FakeDebugSession().SetBreakpoints(oneLine.CellId, 1);
+        AssertNoError(await _kernel.DebugAsync(
+            "let rec down n = if n <= 1 then 1 else n * down (n - 1)\ndown 3", oneLine, session));
+
+        CollectionAssert.AreEqual(
+            new[] { "down 1 <- cell 2", "down 1 <- down 1 <- cell 2", "down 1 <- down 1 <- down 1 <- cell 2" },
+            session.Stops.Select(Calls).ToArray());
+    }
+
+    [TestMethod]
+    public async Task TheCallStack_ShowsACallAndTheLambdaOnItsLineAsOneEntry()
+    {
+        // `walk k` is called by a lambda that `walk` hands to List.map on the same line: two
+        // methods to the runtime, and one line of one call to the reader.
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 5);
+        AssertNoError(await _kernel.DebugAsync(
+            Cell(
+                "type Tree = { Value: int; Kids: Tree list }",
+                "let rec walk t =",
+                "    if t.Kids.IsEmpty then",
+                "        let v = t.Value",
+                "        v",
+                "    else t.Kids |> List.map (fun k -> walk k) |> List.sum",
+                "let leaf = { Value = 1; Kids = [] }",
+                "[ { Value = 0; Kids = [ { Value = 0; Kids = [ leaf ] } ] } ] |> List.map (fun t -> walk t)"),
+            context, session));
+
+        Assert.AreEqual("walk 5 <- walk 6 <- walk 6 <- cell 8", Calls(session.Stops.Single()));
+    }
+
+    [TestMethod]
+    public async Task TheCallStack_OfADeepRecursion_ShowsTheInnermostCalls()
+    {
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 4);
+        AssertNoError(await _kernel.DebugAsync(
+            Cell(
+                "let rec sum n =",
+                "    if n = 0 then",
+                "        let none = 0",
+                "        none",
+                "    else",
+                "        n + sum (n - 1)",
+                "sum 1000"),
+            context, session));
+
+        var frames = session.Stops.Single().Frames;
+        Assert.AreEqual(100, frames.Count);
+        Assert.IsTrue(frames.All(f => f.Name == "sum"));
+        Assert.AreEqual(4, frames[0].Line);
+    }
+
     [TestMethod]
     public async Task AStopHoldsTheCellsThread_NotTheCallers()
     {

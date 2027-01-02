@@ -400,18 +400,20 @@ internal sealed class FSharpDebugController
     /// </summary>
     private void AddCallers(List<DebugFrame> frames, FSharpDebugUnit unit, FSharpProbeInfo probe, StackFrame[] stack)
     {
+        // The methods whose frames make up the entry added last.
+        var entry = new HashSet<MethodBase>();
         var skippedOwn = false;
         foreach (var stackFrame in stack)
         {
             if (frames.Count >= MaxFrames) break;
 
-            var assembly = stackFrame.GetMethod()?.Module.Assembly;
-            if (assembly is null) continue;
+            var method = stackFrame.GetMethod();
+            if (method is null) continue;
 
             FSharpDebugUnit? owner;
             lock (_assemblies)
             {
-                if (!_assemblies.TryGetValue(assembly, out owner)) continue;
+                if (!_assemblies.TryGetValue(method.Module.Assembly, out owner)) continue;
             }
 
             var line = stackFrame.GetFileLineNumber();
@@ -421,15 +423,25 @@ internal sealed class FSharpDebugController
             if (!skippedOwn)
             {
                 skippedOwn = true;
-                if (ReferenceEquals(owner, unit) && line == probe.CompiledLine) continue;
+                if (ReferenceEquals(owner, unit) && line == probe.CompiledLine)
+                {
+                    entry.Add(method);
+                    continue;
+                }
             }
 
             var caller = new DebugFrame(owner.FunctionAt(line), owner.CellId, line, Array.Empty<DebugVariable>());
 
-            // Closures and state machines put several runtime frames on one line of one call.
+            // A call and a lambda written on the line it is waiting on are two runtime frames and
+            // one entry. Each is a method of its own, so a method already in the entry is the same
+            // function called again, as in a recursion, and that is an entry of its own.
             var last = frames[^1];
-            if (last.CellId == caller.CellId && last.Line == caller.Line && last.Name == caller.Name) continue;
+            if (last.CellId == caller.CellId && last.Line == caller.Line && last.Name == caller.Name
+                && entry.Add(method))
+                continue;
 
+            entry.Clear();
+            entry.Add(method);
             frames.Add(caller);
         }
     }
