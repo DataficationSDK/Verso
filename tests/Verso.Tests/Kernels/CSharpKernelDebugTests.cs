@@ -653,6 +653,7 @@ public sealed class CSharpKernelDebugTests
     public async Task EndingAStopOnAThreadTheCellWaitsFor_EndsTheCellAtItsNextStatement()
     {
         var seen = await EndAStopOnAThreadOfTheCell("""
+            waiting = true;
             worker.Join();
             note("below the wait");
             """);
@@ -666,6 +667,7 @@ public sealed class CSharpKernelDebugTests
         var seen = await EndAStopOnAThreadOfTheCell("""
             try
             {
+                waiting = true;
                 worker.Join();
                 note("below the wait");
             }
@@ -762,19 +764,26 @@ public sealed class CSharpKernelDebugTests
         Assert.AreEqual(1, session.Stops.Count);
     }
 
-    // Runs a cell whose worker thread stops, ends that stop, and hands back what was noted.
+    // Runs a cell whose worker thread stops, ends that stop, and hands back what was noted. The
+    // worker holds back until the cell has said it is waiting and is blocked in that wait. A new
+    // thread can otherwise reach its stop, and have it ended, before the cell gets that far, and
+    // the cell then ends at whichever statement it had reached instead.
     private async Task<string[]> EndAStopOnAThreadOfTheCell(string rest)
     {
         using var cts = new CancellationTokenSource();
         var context = new StubExecutionContext { CancellationToken = cts.Token };
         var seen = Notes(context);
-        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 6);
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 10);
         session.OnStop = _ => cts.Cancel();
 
         await Assert.ThrowsExceptionAsync<OperationCanceledException>(() => _kernel.DebugAsync("""
             var note = Variables.Get<Action<string>>("note");
+            var cell = System.Threading.Thread.CurrentThread;
+            var waiting = false;
             var worker = new System.Threading.Thread(() =>
             {
+                while (!waiting || !cell.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin))
+                    System.Threading.Thread.Sleep(5);
                 try
                 {
                     note("worker ran on");
