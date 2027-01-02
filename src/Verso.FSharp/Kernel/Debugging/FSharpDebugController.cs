@@ -18,6 +18,11 @@ namespace Verso.FSharp.Kernel.Debugging;
 /// called whom, so a sequence advanced by two different callers cannot leave a wrong caller behind.
 /// </para>
 /// <para>
+/// The body of a <c>seq</c> is the exception to the numbering. It takes its number when it is first
+/// advanced and keeps it, and whoever advances it later can have been called since. The
+/// <see cref="StepOrigin"/> kept with each step is what tells its callers from what they call.
+/// </para>
+/// <para>
 /// The callers shown at a stop are read from the runtime's own stack. Each frame whose code F#
 /// Interactive compiled during a debugged run is placed in the cell that run belonged to, at the
 /// line the runtime reports, which is the cell's own line because the compiled code carries it.
@@ -69,6 +74,7 @@ internal sealed class FSharpDebugController
 
     private volatile int _mode;
     private long _stepFrame;
+    private volatile StepOrigin? _stepOrigin;
     private long _rootFrame;
 
     /// <summary>Whether a debugged run is in progress on this kernel.</summary>
@@ -132,6 +138,7 @@ internal sealed class FSharpDebugController
         _runToken = runToken;
         _rootFrame = FSharpCellProbes.NextFrame();
         _stepFrame = _rootFrame;
+        _stepOrigin = null;
         _mode = Running;
         _beforeStop = beforeStop;
         _session = session;
@@ -151,6 +158,7 @@ internal sealed class FSharpDebugController
         _session = null;
         _beforeStop = null;
         _mode = Running;
+        _stepOrigin = null;
         Volatile.Write(ref _runThread, 0);
         if (session is not null)
             session.BreakpointsChanged -= RebindBreakpoints;
@@ -241,12 +249,12 @@ internal sealed class FSharpDebugController
     private void RebindBreakpoints() => _cells.RebindBreakpoints(_session);
 
     /// <summary>
-    /// Whether a step in progress ends at a statement of the given call. Once the run has been
-    /// cancelled every statement on the thread running the cell answers yes, so a cell that caught
-    /// the cancellation at one stop is ended at its next line. On any other thread none does: the
-    /// run is over, and nothing more stops.
+    /// Whether a step in progress ends at one of a unit's statements, in the given call. Once the
+    /// run has been cancelled every statement on the thread running the cell answers yes, so a cell
+    /// that caught the cancellation at one stop is ended at its next line. On any other thread none
+    /// does: the run is over, and nothing more stops.
     /// </summary>
-    internal bool IsSteppingTo(long frame)
+    internal bool IsSteppingTo(FSharpDebugUnit unit, int probe, long frame)
     {
         var mode = _mode;
         if (_runToken.IsCancellationRequested) return IsOnRunThread;
@@ -255,6 +263,20 @@ internal sealed class FSharpDebugController
 
         if (frame == 0) frame = Volatile.Read(ref _rootFrame);
         var stepFrame = Volatile.Read(ref _stepFrame);
+        if (frame != stepFrame && _stepOrigin is { } origin)
+        {
+            var function = unit.FunctionOf(probe);
+
+            // An older sequence that was not running at the stop is not a caller to go back to. It
+            // is being advanced by what the step is running.
+            if (frame < stepFrame && function is { IsSequence: true } && !origin.InSequence)
+                return origin.Running.Contains(function);
+
+            // Stepping from a sequence, a call newer than it that was already there is the one
+            // that advanced it, or one of that call's callers.
+            if (frame > stepFrame && origin.InSequence && function?.Builder is null)
+                return frame <= origin.LastFrame && origin.Thread == Environment.CurrentManagedThreadId;
+        }
         return mode == SteppingOver ? frame <= stepFrame : frame < stepFrame;
     }
 
@@ -276,7 +298,7 @@ internal sealed class FSharpDebugController
 
             var breaks = unit.Breaks;
             var atBreakpoint = (uint)probe < (uint)breaks.Length && breaks[probe];
-            var stepping = IsSteppingTo(frame);
+            var stepping = IsSteppingTo(unit, probe, frame);
             if (!atBreakpoint && !stepping) return;
 
             // Read only now that the cell is about to stop: it costs microseconds, and a stop waits
@@ -316,6 +338,9 @@ internal sealed class FSharpDebugController
             // out of this wait and on up through the cell's code.
             var action = session.StopAsync(stop, _runToken).GetAwaiter().GetResult();
 
+            _stepOrigin = action is DebugResumeAction.StepOver or DebugResumeAction.StepOut
+                ? DescribeOrigin(unit, probe, stack)
+                : null;
             Volatile.Write(ref _stepFrame, frame);
             _mode = action switch
             {
@@ -448,6 +473,36 @@ internal sealed class FSharpDebugController
         }
     }
 
+    /// <summary>
+    /// Notes what a step that is about to start needs to know of the stop it starts from.
+    /// </summary>
+    private StepOrigin DescribeOrigin(FSharpDebugUnit unit, int probe, StackFrame[] stack)
+    {
+        var running = new HashSet<FSharpFunctionInfo>(ReferenceEqualityComparer.Instance);
+        foreach (var stackFrame in stack)
+        {
+            var assembly = stackFrame.GetMethod()?.Module.Assembly;
+            if (assembly is null) continue;
+
+            FSharpDebugUnit? owner;
+            lock (_assemblies)
+            {
+                if (!_assemblies.TryGetValue(assembly, out owner)) continue;
+            }
+
+            foreach (var function in owner.Functions)
+            {
+                if (function.IsSequence
+                    && function.Holds(stackFrame.GetFileLineNumber(), stackFrame.GetFileColumnNumber() - 1))
+                    running.Add(function);
+            }
+        }
+
+        return new StepOrigin(
+            unit.FunctionOf(probe) is { IsSequence: true }, running, FSharpCellProbes.LastFrame,
+            Environment.CurrentManagedThreadId);
+    }
+
     private static List<DebugVariable> DescribeVariables(FSharpProbeInfo probe, object[] values)
     {
         var variables = new List<DebugVariable>(probe.Names.Length);
@@ -458,6 +513,17 @@ internal sealed class FSharpDebugController
         }
         return variables;
     }
+
+    /// <summary>
+    /// What a step over or out needs to know of the stop it started from, beyond the number of the
+    /// call, to place the body of a <c>seq</c>.
+    /// </summary>
+    /// <param name="InSequence">Whether the stop was in the body of a <c>seq</c>.</param>
+    /// <param name="Running">The <c>seq</c> bodies that were on the stack.</param>
+    /// <param name="LastFrame">The number of the newest call there was.</param>
+    /// <param name="Thread">The thread that stopped.</param>
+    private sealed record StepOrigin(
+        bool InSequence, HashSet<FSharpFunctionInfo> Running, long LastFrame, int Thread);
 
     private sealed class RecordingScope : IDisposable
     {

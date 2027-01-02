@@ -284,6 +284,122 @@ public sealed class FSharpKernelDebugTests
         Assert.AreEqual("", session.Stops[1].Frames[0].Name);
     }
 
+    /// <summary>
+    /// Runs a cell to a breakpoint, takes the given steps, and says where each stop was. Every run
+    /// has a kernel of its own, so that one test can take several ways through the same cell.
+    /// </summary>
+    private static async Task<string> Walk(string code, int line, params DebugResumeAction[] steps)
+    {
+        await using var kernel = new FSharpKernel();
+        await kernel.InitializeAsync();
+        var context = new StubExecutionContext();
+        var session = new FakeDebugSession(steps).SetBreakpoints(context.CellId, line);
+        session.OnStop = _ => session.SetBreakpoints(context.CellId);
+        AssertNoError(await kernel.DebugAsync(code, context, session));
+        return string.Join(", ", session.Stops.Select(s => (s.Frames[0].Name.Length == 0 ? "cell" : s.Frames[0].Name) + " " + s.Frames[0].Line));
+    }
+
+    [TestMethod]
+    public async Task Stepping_WhereASequenceIsAdvancedByASecondCaller_KeepsToThatCaller()
+    {
+        // The cell makes the first MoveNext, so the sequence is older than `consume`, which makes
+        // the second.
+        var code = Cell(
+            "let numbers () = seq {",
+            "    for i in 1 .. 3 do",
+            "        let j = i * 10",
+            "        yield j",
+            "}",
+            "let helper v =",
+            "    let w = v + 1",
+            "    w",
+            "let consume (e: System.Collections.Generic.IEnumerator<int>) =",
+            "    e.MoveNext() |> ignore",
+            "    let r = helper e.Current",
+            "    let q = r * 2",
+            "    q",
+            "let e = (numbers ()).GetEnumerator()",
+            "e.MoveNext() |> ignore",
+            "let answer = consume e",
+            "answer");
+        const DebugResumeAction into = DebugResumeAction.StepInto, over = DebugResumeAction.StepOver, outOf = DebugResumeAction.StepOut;
+
+        Assert.AreEqual("consume 10, consume 11, consume 12", await Walk(code, 10, over, over));
+        Assert.AreEqual("consume 10, cell 17", await Walk(code, 10, outOf));
+
+        Assert.AreEqual("consume 10, numbers (seq) 3, consume 11, cell 17", await Walk(code, 10, into, outOf, outOf));
+        Assert.AreEqual(
+            "consume 10, numbers (seq) 3, numbers (seq) 4, consume 11, consume 12",
+            await Walk(code, 10, into, over, over, over));
+    }
+
+    [TestMethod]
+    public async Task Stepping_WhereASequenceHasOneCaller_GoesBetweenThem()
+    {
+        const DebugResumeAction over = DebugResumeAction.StepOver, outOf = DebugResumeAction.StepOut;
+
+        var loop = Cell(
+            "let numbers () = seq {",
+            "    for i in 1 .. 2 do",
+            "        let j = i * 10",
+            "        yield j",
+            "}",
+            "let mutable total = 0",
+            "for n in numbers () do",
+            "    total <- total + n",
+            "total");
+        Assert.AreEqual("cell 7, cell 8, cell 8, cell 9", await Walk(loop, 7, over, over, over));
+        Assert.AreEqual("numbers (seq) 3, numbers (seq) 4, cell 8", await Walk(loop, 3, over, over));
+        Assert.AreEqual("numbers (seq) 3, cell 8", await Walk(loop, 3, outOf));
+
+        // Each sequence goes back to the one that is reading it.
+        var nested = Cell(
+            "let inner () = seq {",
+            "    for i in 1 .. 2 do",
+            "        let j = i * 10",
+            "        yield j",
+            "}",
+            "let outer () = seq {",
+            "    for x in inner () do",
+            "        let y = x + 1",
+            "        yield y",
+            "}",
+            "let mutable total = 0",
+            "for n in outer () do",
+            "    total <- total + n",
+            "total");
+        Assert.AreEqual(
+            "inner (seq) 3, inner (seq) 4, outer (seq) 8, outer (seq) 9, cell 13",
+            await Walk(nested, 3, over, over, over, over));
+        Assert.AreEqual("inner (seq) 3, outer (seq) 8, cell 13", await Walk(nested, 3, outOf, outOf));
+
+        // Read by the library, a sequence has no line of a cell to go back to between two items.
+        var summed = Cell(
+            "let numbers () = seq {",
+            "    for i in 1 .. 2 do",
+            "        let j = i * 10",
+            "        yield j",
+            "}",
+            "let total = numbers () |> Seq.sum",
+            "total");
+        Assert.AreEqual(
+            "numbers (seq) 3, numbers (seq) 4, numbers (seq) 3, numbers (seq) 4, cell 7",
+            await Walk(summed, 3, over, over, over, over));
+
+        // A function a sequence calls goes back to the sequence.
+        var calls = Cell(
+            "let helper x =",
+            "    let y = x + 1",
+            "    y",
+            "let numbers () = seq {",
+            "    let j = helper 1",
+            "    yield j",
+            "}",
+            "let total = numbers () |> Seq.sum",
+            "total");
+        Assert.AreEqual("helper 2, numbers (seq) 6, cell 9", await Walk(calls, 2, outOf, outOf));
+    }
+
     [TestMethod]
     public async Task ABreakpointInAnEarlierCellsFunction_StopsACellThatCallsIt()
     {

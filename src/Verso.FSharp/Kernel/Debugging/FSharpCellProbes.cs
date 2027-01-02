@@ -86,6 +86,9 @@ public static class FSharpCellProbes
 
     internal static long NextFrame() => Interlocked.Increment(ref _nextFrame);
 
+    /// <summary>The number given to the call entered most recently.</summary>
+    internal static long LastFrame => Interlocked.Read(ref _nextFrame);
+
     internal static void Arm() => Interlocked.Increment(ref _armed);
 
     internal static void Disarm() => Interlocked.Decrement(ref _armed);

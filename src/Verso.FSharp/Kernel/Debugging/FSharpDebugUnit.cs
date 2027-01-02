@@ -33,8 +33,14 @@ internal sealed record FSharpProbeInfo(
 /// <param name="StartColumn">Where on that line, counting from 0.</param>
 /// <param name="EndLine">The last line of its body.</param>
 /// <param name="EndColumn">Where on that line its body ends.</param>
-internal sealed record FSharpFunctionInfo(string Name, int StartLine, int StartColumn, int EndLine, int EndColumn)
+/// <param name="Builder">
+/// The builder whose body this is, such as <c>seq</c>, or <c>null</c> for a function or a lambda.
+/// </param>
+internal sealed record FSharpFunctionInfo(
+    string Name, int StartLine, int StartColumn, int EndLine, int EndColumn, string? Builder = null)
 {
+    public bool IsSequence => Builder == "seq";
+
     public bool Holds(int line, int column)
         => (line > StartLine || (line == StartLine && column >= StartColumn))
             && (line < EndLine || (line == EndLine && column < EndColumn));
@@ -105,7 +111,7 @@ internal sealed class FSharpDebugUnit : IDebugUnit
         if (!controller.IsRunning) return false;
 
         var breaks = Breaks;
-        return ((uint)probe < (uint)breaks.Length && breaks[probe]) || controller.IsSteppingTo(frame);
+        return ((uint)probe < (uint)breaks.Length && breaks[probe]) || controller.IsSteppingTo(this, probe, frame);
     }
 
     /// <summary>
@@ -130,6 +136,18 @@ internal sealed class FSharpDebugUnit : IDebugUnit
         SetBreaks(Array.Empty<bool>());
         Probes = Array.Empty<FSharpProbeInfo>();
         Functions = Array.Empty<FSharpFunctionInfo>();
+    }
+
+    /// <summary>
+    /// The function one of this unit's statements is in, or <c>null</c> outside any function.
+    /// </summary>
+    public FSharpFunctionInfo? FunctionOf(int probe)
+    {
+        var probes = Probes;
+        var functions = Functions;
+        if ((uint)probe >= (uint)probes.Length) return null;
+        var function = probes[probe].Function;
+        return (uint)function < (uint)functions.Length ? functions[function] : null;
     }
 
     /// <summary>

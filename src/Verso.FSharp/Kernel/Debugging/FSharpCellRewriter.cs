@@ -683,7 +683,7 @@ internal sealed class FSharpCellRewriter
     /// </remarks>
     private void VisitFunctionBody(
         string name, Range start, List<Var> parameters, SynExpr body, Ctx outer,
-        bool splittable, bool mutablesCapturable)
+        bool splittable, bool mutablesCapturable, string? builder = null)
     {
         var scope = outer.Scope;
         foreach (var parameter in parameters)
@@ -708,7 +708,7 @@ internal sealed class FSharpCellRewriter
 
         var function = _functions.Count;
         _functions.Add(new FSharpFunctionInfo(
-            name, start.StartLine, start.StartColumn, body.Range.EndLine, body.Range.EndColumn));
+            name, start.StartLine, start.StartColumn, body.Range.EndLine, body.Range.EndColumn, builder));
         inner = inner with { Frame = FrameName, Function = function };
 
         if (!ownLine)
@@ -1149,7 +1149,7 @@ internal sealed class FSharpCellRewriter
         // The builder before the braces is code of the function around it, which is what makes the
         // call the body then runs in.
         VisitFunctionBody(name, computation.expr.Range, new List<Var>(), computation.expr, ctx,
-            splittable: false, mutablesCapturable);
+            splittable: false, mutablesCapturable, builder);
     }
 
     private bool IsCoreBuilder(Ident builder)
