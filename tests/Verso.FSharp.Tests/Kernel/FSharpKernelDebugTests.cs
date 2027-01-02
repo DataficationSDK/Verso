@@ -413,6 +413,58 @@ public sealed class FSharpKernelDebugTests
     }
 
     [TestMethod]
+    public async Task TheCallStack_NamesACallerThatIsWaitingOnTheLineALambdaStartsOn()
+    {
+        var helper = new StubExecutionContext();
+        AssertNoError(await _kernel.DebugAsync("let f x =\n    x + 1", helper, new FakeDebugSession()));
+
+        async Task<string> CallsAtF(params string[] lines)
+        {
+            var session = new FakeDebugSession().SetBreakpoints(helper.CellId, 2);
+            AssertNoError(await _kernel.DebugAsync(Cell(lines), new StubExecutionContext(), session));
+            return Calls(session.Stops[0]);
+        }
+
+        Assert.AreEqual(
+            "f 2 <- lambda 2 <- cell 1",
+            await CallsAtF(
+                "[ 1; 2 ] |> List.map (fun x ->",
+                "    let y = f x",
+                "    y)"));
+
+        Assert.AreEqual(
+            "f 2 <- lambda 4 <- lambda 3 <- run 2 <- cell 8",
+            await CallsAtF(
+                "let run () =",
+                "    let all = [ 1 ] |> List.map (fun a ->",
+                "        let each = [ a ] |> List.map (fun b ->",
+                "            let c = f b",
+                "            c)",
+                "        each)",
+                "    all",
+                "run ()"));
+
+        // The braces of a task hold code of their own; the line they open on is the function's.
+        Assert.AreEqual(
+            "f 2 <- work (task) 2 <- work 1 <- cell 5",
+            await CallsAtF(
+                "let work n = task {",
+                "    let a = f n",
+                "    return a",
+                "}",
+                "(work 1).Result"));
+
+        // An arm written on one line is the function's own code.
+        Assert.AreEqual(
+            "f 2 <- count 2 <- count 3 <- cell 4",
+            await CallsAtF(
+                "let rec count = function",
+                "    | 0 -> f 0",
+                "    | n -> 1 + count (n - 1)",
+                "count 1"));
+    }
+
+    [TestMethod]
     public async Task AStopHoldsTheCellsThread_NotTheCallers()
     {
         var definingContext = new StubExecutionContext();

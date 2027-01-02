@@ -430,7 +430,9 @@ internal sealed class FSharpDebugController
                 }
             }
 
-            var caller = new DebugFrame(owner.FunctionAt(line), owner.CellId, line, Array.Empty<DebugVariable>());
+            // The runtime counts columns from 1.
+            var name = owner.FunctionAt(line, stackFrame.GetFileColumnNumber() - 1);
+            var caller = new DebugFrame(name, owner.CellId, line, Array.Empty<DebugVariable>());
 
             // A call and a lambda written on the line it is waiting on are two runtime frames and
             // one entry. Each is a method of its own, so a method already in the entry is the same

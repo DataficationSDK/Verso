@@ -29,9 +29,16 @@ internal sealed record FSharpProbeInfo(
 /// One function, lambda, or computation-expression body of a cell that a stop can be in.
 /// </summary>
 /// <param name="Name">The name shown for it in the call stack.</param>
-/// <param name="StartLine">The first line of its definition.</param>
+/// <param name="StartLine">The line its own code starts on.</param>
+/// <param name="StartColumn">Where on that line, counting from 0.</param>
 /// <param name="EndLine">The last line of its body.</param>
-internal sealed record FSharpFunctionInfo(string Name, int StartLine, int EndLine);
+/// <param name="EndColumn">Where on that line its body ends.</param>
+internal sealed record FSharpFunctionInfo(string Name, int StartLine, int StartColumn, int EndLine, int EndColumn)
+{
+    public bool Holds(int line, int column)
+        => (line > StartLine || (line == StartLine && column >= StartColumn))
+            && (line < EndLine || (line == EndLine && column < EndColumn));
+}
 
 /// <summary>
 /// One F# cell compiled so that it can be paused: its statements, its functions, and which
@@ -126,16 +133,20 @@ internal sealed class FSharpDebugUnit : IDebugUnit
     }
 
     /// <summary>
-    /// The name of the innermost function of this unit whose lines hold <paramref name="line"/>,
-    /// or empty when the line is in the cell's own code.
+    /// The name of the innermost function of this unit whose code holds a place in the cell, or
+    /// empty when the place is in the cell's own code. The line alone does not say: the line a
+    /// lambda starts on is also the line the call it is handed to is made from.
     /// </summary>
-    public string FunctionAt(int line)
+    /// <param name="line">The line, counting from 1.</param>
+    /// <param name="column">The column, counting from 0.</param>
+    public string FunctionAt(int line, int column)
     {
         FSharpFunctionInfo? best = null;
         foreach (var function in Functions)
         {
-            if (function.StartLine > line || line > function.EndLine) continue;
-            if (best is null || function.StartLine >= best.StartLine)
+            // Functions are listed in the order they are met, a function before those inside it,
+            // so the last that holds the place is the innermost.
+            if (function.Holds(line, column))
                 best = function;
         }
         return best?.Name ?? "";

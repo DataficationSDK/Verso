@@ -670,15 +670,19 @@ internal sealed class FSharpCellRewriter
             && FollowsDirectly(equals.Value, body.Range)
             && EndsLine(body.Range);
 
-        VisitFunctionBody(name, keyword.StartLine, parameters, body, ctx, splittable, mutablesCapturable: true);
+        VisitFunctionBody(name, keyword, parameters, body, ctx, splittable, mutablesCapturable: true);
     }
 
     /// <summary>
     /// A body that runs as a call of its own: a function's, a lambda's, an arm of a
     /// <c>function</c>, or a computation expression's. Each call takes a new number on entry.
     /// </summary>
+    /// <remarks>
+    /// Its own code starts where <paramref name="start"/> does. What stands before that on the
+    /// same line belongs to whatever the function is written in.
+    /// </remarks>
     private void VisitFunctionBody(
-        string name, int startLine, List<Var> parameters, SynExpr body, Ctx outer,
+        string name, Range start, List<Var> parameters, SynExpr body, Ctx outer,
         bool splittable, bool mutablesCapturable)
     {
         var scope = outer.Scope;
@@ -703,7 +707,8 @@ internal sealed class FSharpCellRewriter
         }
 
         var function = _functions.Count;
-        _functions.Add(new FSharpFunctionInfo(name, startLine, body.Range.EndLine));
+        _functions.Add(new FSharpFunctionInfo(
+            name, start.StartLine, start.StartColumn, body.Range.EndLine, body.Range.EndColumn));
         inner = inner with { Frame = FrameName, Function = function };
 
         if (!ownLine)
@@ -1120,7 +1125,7 @@ internal sealed class FSharpCellRewriter
         }
 
         // A lambda written on one line gets nothing, as a C# expression lambda does.
-        VisitFunctionBody(hint ?? "lambda", lambda.Range.StartLine, parameters, body, ctx,
+        VisitFunctionBody(hint ?? "lambda", lambda.Range, parameters, body, ctx,
             splittable: false, mutablesCapturable: true);
     }
 
@@ -1141,7 +1146,9 @@ internal sealed class FSharpCellRewriter
         // its body. The bodies of async and seq are built from closures, which may not.
         var mutablesCapturable = builder is "task" or "backgroundTask";
 
-        VisitFunctionBody(name, app.Range.StartLine, new List<Var>(), computation.expr, ctx,
+        // The builder before the braces is code of the function around it, which is what makes the
+        // call the body then runs in.
+        VisitFunctionBody(name, computation.expr.Range, new List<Var>(), computation.expr, ctx,
             splittable: false, mutablesCapturable);
     }
 
@@ -1228,7 +1235,7 @@ internal sealed class FSharpCellRewriter
             if (armsAreFunctions)
             {
                 var parameters = names.Select(id => NewVar(id, false, false, false, ctx)).ToList();
-                VisitFunctionBody(name ?? "function", start.StartLine, parameters, body, ctx, splittable,
+                VisitFunctionBody(name ?? "function", start, parameters, body, ctx, splittable,
                     mutablesCapturable: true);
             }
             else
