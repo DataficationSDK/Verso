@@ -22,6 +22,12 @@ namespace Verso.Kernels.Debugging;
 /// are certain to hold a value at that point are captured, and why a value that cannot be boxed
 /// (a span, a pointer) is left out.
 /// </para>
+/// <para>
+/// C# also refuses some reads because of what surrounds them: a <c>ref</c> local once an
+/// <c>await</c> may have run since it was bound, or <c>this</c> in a lambda handed to
+/// <c>base(...)</c>. The compiler is the one that knows, and it names each read it refuses, so
+/// <see cref="Plan.DropRefusedReads"/> takes those out and keeps everything else.
+/// </para>
 /// </remarks>
 internal static class CSharpCellInstrumenter
 {
@@ -74,11 +80,11 @@ internal static class CSharpCellInstrumenter
         {
             _root = root;
             _analysis = analysis;
-            Probes = analysis.Sites.Values.OrderBy(site => site.Index).Select(site => site.Info).ToArray();
+            Probes = DescribeSites(analysis);
             Methods = analysis.FunctionNames.ToArray();
         }
 
-        public ProbeInfo[] Probes { get; }
+        public ProbeInfo[] Probes { get; private set; }
         public string[] Methods { get; }
 
         /// <summary>
@@ -86,6 +92,64 @@ internal static class CSharpCellInstrumenter
         /// </summary>
         public string Emit(int handle)
             => new Emitter(_analysis, handle).Visit(_root)!.ToFullString();
+
+        /// <summary>
+        /// Takes out each variable the compiler would not let a check read, at the statements where
+        /// it refused and nowhere else. Returns <c>false</c> when no error is about such a read, so
+        /// there is nothing to take out.
+        /// </summary>
+        /// <param name="errors">What compiling the code from <see cref="Emit"/> reported.</param>
+        public bool DropRefusedReads(IEnumerable<Diagnostic> errors)
+        {
+            var refused = errors.Select(error => FindRead(error.Location))
+                .OfType<(int Site, int Read)>()
+                .ToLookup(found => found.Site, found => found.Read);
+            if (refused.Count == 0)
+                return false;
+
+            foreach (var (node, site) in _analysis.Sites.ToArray())
+            {
+                if (!refused.Contains(site.Index)) continue;
+
+                string[] Keep(string[] values) => values.Where((_, read) => !refused[site.Index].Contains(read)).ToArray();
+
+                _analysis.Sites[node] = site with
+                {
+                    Expressions = Keep(site.Expressions),
+                    Info = site.Info with { Names = Keep(site.Info.Names), TypeNames = Keep(site.Info.TypeNames) },
+                };
+            }
+
+            Probes = DescribeSites(_analysis);
+            return true;
+        }
+
+        private static ProbeInfo[] DescribeSites(Analysis analysis)
+            => analysis.Sites.Values.OrderBy(site => site.Index).Select(site => site.Info).ToArray();
+
+        /// <summary>
+        /// The read at a place in the emitted code: which statement's check it is in, and its
+        /// position among the values that check hands over. Null for any other code.
+        /// </summary>
+        private static (int Site, int Read)? FindRead(Location location)
+        {
+            var place = location.SourceTree?.GetRoot().FindNode(location.SourceSpan, getInnermostNodeForTie: true);
+            var pause = place?.AncestorsAndSelf().OfType<InvocationExpressionSyntax>().FirstOrDefault(IsPause);
+
+            // The last two arguments are the statement's number and the values, as Check writes them.
+            if (pause?.ArgumentList.Arguments is not { } arguments
+                || arguments[^2].Expression is not LiteralExpressionSyntax { Token.Value: int site }
+                || arguments[^1].Expression is not ArrayCreationExpressionSyntax { Initializer.Expressions: var reads })
+                return null;
+
+            var read = reads.IndexOf(value => value.Span.Contains(location.SourceSpan));
+            return read < 0 ? null : (site, read);
+        }
+
+        private static bool IsPause(InvocationExpressionSyntax call)
+            => call.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Pause" } member
+               && member.Expression.ToString() is var target
+               && (target == CSharpCellInstrumenter.Probes || target.StartsWith(FramePrefix, StringComparison.Ordinal));
     }
 
     /// <summary>

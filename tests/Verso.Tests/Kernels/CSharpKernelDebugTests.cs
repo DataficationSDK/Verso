@@ -607,6 +607,286 @@ public sealed class CSharpKernelDebugTests
     }
 
     [TestMethod]
+    public async Task ARefLocal_IsListedUpToAnAwait_AndNotAfterIt()
+    {
+        const string cell = """
+            async Task<int> Bump(int[] xs)
+            {
+                ref var first = ref xs[0];
+                first += 1;
+                await Task.Yield();
+                var bumped = xs[0];
+                return bumped;
+            }
+            var numbers = new[] { 1, 2 };
+            await Bump(numbers)
+            """;
+
+        var (session, result) = await DebugToResult(cell, 4, 5, 6, 7, 10);
+
+        Assert.AreEqual("2", result);
+        CollectionAssert.AreEqual(new[] { "xs", "first" }, VariablesAt(session, line: 4));
+        CollectionAssert.AreEqual(new[] { "xs", "first" }, VariablesAt(session, line: 5));
+        CollectionAssert.AreEqual(new[] { "xs" }, VariablesAt(session, line: 6));
+        CollectionAssert.AreEqual(new[] { "xs", "bumped" }, VariablesAt(session, line: 7));
+        CollectionAssert.AreEqual(new[] { "numbers" }, VariablesAt(session, line: 10));
+    }
+
+    [TestMethod]
+    public async Task ARefLocal_IsListedUpToAYield_AndNotAfterIt()
+    {
+        const string cell = """
+            using System.Collections.Generic;
+            IEnumerable<int> Bumped(int[] xs)
+            {
+                ref var first = ref xs[0];
+                first += 1;
+                yield return first;
+                yield return xs[1];
+            }
+            var numbers = new[] { 1, 2 };
+            Bumped(numbers).Sum()
+            """;
+
+        var (session, result) = await DebugToResult(cell, 6, 7, 10);
+
+        Assert.AreEqual("4", result);
+        CollectionAssert.AreEqual(new[] { "xs", "first" }, VariablesAt(session, line: 6));
+        Assert.AreEqual("2", Variable(session.Stops.First(s => s.Frames[0].Line == 6), "first").Value);
+        CollectionAssert.AreEqual(new[] { "xs" }, VariablesAt(session, line: 7));
+        CollectionAssert.AreEqual(new[] { "numbers" }, VariablesAt(session, line: 10));
+    }
+
+    [TestMethod]
+    public async Task ARefLocal_IsNotListedInALoopThatAwaitsFurtherDown()
+    {
+        const string cell = """
+            async Task<int> Bump(int[] xs)
+            {
+                ref var first = ref xs[0];
+                first += 1;
+                foreach (var x in xs)
+                {
+                    var seen = x;
+                    await Task.Yield();
+                }
+                return xs[0];
+            }
+            await Bump(new[] { 1, 2 })
+            """;
+
+        var (session, result) = await DebugToResult(cell, 5, 7, 10);
+
+        Assert.AreEqual("2", result);
+        CollectionAssert.AreEqual(new[] { "xs", "first" }, VariablesAt(session, line: 5));
+        CollectionAssert.AreEqual(new[] { "xs", "x" }, VariablesAt(session, line: 7));
+        CollectionAssert.AreEqual(new[] { "xs" }, VariablesAt(session, line: 10));
+    }
+
+    [TestMethod]
+    public async Task ARefLocal_IsStillListedOnThePathThatDoesNotAwait_AndOnceItIsBoundAgain()
+    {
+        const string cell = """
+            async Task<int> Bump(int[] xs, bool wait)
+            {
+                ref var at = ref xs[0];
+                if (wait)
+                {
+                    await Task.Yield();
+                }
+                else
+                {
+                    at += 1;
+                }
+                var total = xs[0];
+                at = ref xs[1];
+                return total + at;
+            }
+            await Bump(new[] { 1, 2 }, false)
+            """;
+
+        var (session, result) = await DebugToResult(cell, 10, 12, 14);
+
+        Assert.AreEqual("4", result);
+        CollectionAssert.AreEqual(new[] { "xs", "wait", "at" }, VariablesAt(session, line: 10));
+        CollectionAssert.AreEqual(new[] { "xs", "wait" }, VariablesAt(session, line: 12));
+        CollectionAssert.AreEqual(new[] { "xs", "wait", "at", "total" }, VariablesAt(session, line: 14));
+    }
+
+    [DataTestMethod]
+    [DataRow("struct", "Func<int> twice = () =>")]
+    [DataRow("struct", "int twice()")]
+    [DataRow("readonly struct", "Func<int> twice = () =>")]
+    public async Task AStructsPrimaryConstructorParameter_IsListedInItsMethods_AndNotInAFunctionInsideThem(
+        string kind, string function)
+    {
+        var cell = $$"""
+            {{kind}} Offset(int by)
+            {
+                public int Apply(int value)
+                {
+                    {{function}}
+                    {
+                        return value * 2;
+                    };
+                    var doubled = twice();
+                    return doubled + by;
+                }
+            }
+            var ten = 10;
+            new Offset(1).Apply(ten)
+            """;
+
+        var (session, result) = await DebugToResult(cell, 7, 10, 14);
+
+        Assert.AreEqual("21", result);
+        CollectionAssert.AreEqual(new[] { "value" }, VariablesAt(session, line: 7));
+        CollectionAssert.IsSubsetOf(new[] { "by", "value", "doubled", "this" }, VariablesAt(session, line: 10));
+        CollectionAssert.AreEqual(new[] { "ten" }, VariablesAt(session, line: 14));
+    }
+
+    [TestMethod]
+    public async Task AClasssPrimaryConstructorParameter_IsListedInALambdaInsideItsMethods()
+    {
+        const string cell = """
+            class Offset(int by)
+            {
+                public int Apply(int value)
+                {
+                    Func<int> twice = () =>
+                    {
+                        return value * 2;
+                    };
+                    return twice() + by;
+                }
+            }
+            new Offset(1).Apply(10)
+            """;
+
+        var (session, result) = await DebugToResult(cell, 7);
+
+        Assert.AreEqual("21", result);
+        CollectionAssert.AreEqual(new[] { "by", "value", "this" }, VariablesAt(session, line: 7));
+    }
+
+    [TestMethod]
+    public async Task APrimaryConstructorParameter_IsNotListedInAnotherConstructorOfTheType()
+    {
+        const string cell = """
+            class Offset(int by)
+            {
+                public Offset(string text) : this(int.Parse(text))
+                {
+                    var read = text;
+                }
+                public int Get()
+                {
+                    return by;
+                }
+            }
+            new Offset("7").Get()
+            """;
+
+        var (session, result) = await DebugToResult(cell, 5, 9);
+
+        Assert.AreEqual("7", result);
+        CollectionAssert.AreEqual(new[] { "text", "this" }, VariablesAt(session, line: 5));
+        CollectionAssert.AreEqual(new[] { "by", "this" }, VariablesAt(session, line: 9));
+    }
+
+    [DataTestMethod]
+    [DataRow("base(() =>")]
+    [DataRow("this(seed, () =>")]
+    public async Task This_IsListedInAConstructorsBody_AndNotInALambdaPassedToAnotherConstructor(string initializer)
+    {
+        var cell = $$"""
+            class Setting
+            {
+                public int Value;
+                public Setting(Func<int> read) { Value = read(); }
+            }
+            class Fixed : Setting
+            {
+                public Fixed(int seed, Func<int> read) : base(read) { }
+                public Fixed(int seed) : {{initializer}}
+                {
+                    var one = 1;
+                    return one + seed;
+                })
+                {
+                    Value += seed;
+                }
+            }
+            var ten = 10;
+            new Fixed(5).Value + ten
+            """;
+
+        var (session, result) = await DebugToResult(cell, 4, 12, 15, 19);
+
+        Assert.AreEqual("21", result);
+        CollectionAssert.AreEqual(new[] { "read", "this" }, VariablesAt(session, line: 4));
+        CollectionAssert.AreEqual(new[] { "seed", "one" }, VariablesAt(session, line: 12));
+        CollectionAssert.AreEqual(new[] { "seed", "this" }, VariablesAt(session, line: 15));
+        CollectionAssert.AreEqual(new[] { "ten" }, VariablesAt(session, line: 19));
+    }
+
+    [TestMethod]
+    public async Task AConstantOfALaterSwitchSection_IsNotListedBeforeItIsDeclared()
+    {
+        const string cell = """
+            int Pick(int key)
+            {
+                switch (key)
+                {
+                    case 1:
+                        return key;
+                    default:
+                        const int spare = 4;
+                        return spare;
+                }
+            }
+            Pick(1) + Pick(2)
+            """;
+
+        var (session, result) = await DebugToResult(cell, 6, 9);
+
+        Assert.AreEqual("5", result);
+        CollectionAssert.AreEqual(new[] { "key" }, VariablesAt(session, line: 6));
+        CollectionAssert.AreEqual(new[] { "key", "spare" }, VariablesAt(session, line: 9));
+    }
+
+    // The compiler only looks at what an await does to a ref local once the rest of the cell has
+    // compiled, so these are refused one after the other rather than together.
+    [TestMethod]
+    public async Task ReadsRefusedForDifferentReasonsInOneCell_AreEachLeftOutOfTheirOwnStop()
+    {
+        const string cell = """
+            struct Offset(int by)
+            {
+                public async Task<int> Apply(int[] xs)
+                {
+                    ref var first = ref xs[0];
+                    first += by;
+                    await Task.Yield();
+                    Func<int> twice = () =>
+                    {
+                        return xs[0] * 2;
+                    };
+                    return twice();
+                }
+            }
+            await new Offset(1).Apply(new[] { 4, 2 })
+            """;
+
+        var (session, result) = await DebugToResult(cell, 7, 10, 12);
+
+        Assert.AreEqual("10", result);
+        CollectionAssert.AreEqual(new[] { "by", "xs", "first", "this" }, VariablesAt(session, line: 7));
+        CollectionAssert.AreEqual(new[] { "xs" }, VariablesAt(session, line: 10));
+        CollectionAssert.AreEqual(new[] { "by", "xs", "twice", "this" }, VariablesAt(session, line: 12));
+    }
+
+    [TestMethod]
     public async Task ABreakpointOnALineWithNoStatement_TakesTheNextStatementBelow()
     {
         var context = new StubExecutionContext();
@@ -1159,11 +1439,15 @@ public sealed class CSharpKernelDebugTests
     }
 
     private async Task<FakeDebugSession> DebugWithBreakpoints(string cell, params int[] lines)
+        => (await DebugToResult(cell, lines)).Session;
+
+    private async Task<(FakeDebugSession Session, string? Result)> DebugToResult(string cell, params int[] lines)
     {
         var context = new StubExecutionContext();
         var session = new FakeDebugSession().SetBreakpoints(context.CellId, lines);
-        AssertNoError(await _kernel.DebugAsync(cell, context, session));
-        return session;
+        var outputs = await _kernel.DebugAsync(cell, context, session);
+        AssertNoError(outputs);
+        return (session, outputs.LastOrDefault()?.Content);
     }
 
     private static string[] VariablesAt(FakeDebugSession session, int line)
