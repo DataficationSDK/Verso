@@ -66,9 +66,7 @@ internal sealed class CSharpDebugController
     /// <summary>
     /// Takes on a cell that is about to run. An earlier compilation of different text stops taking
     /// breakpoints here, since the lines the user sees now belong to the newer text. An earlier
-    /// compilation of the same text goes on taking them until this run has finished: should the
-    /// run be stopped or fail, that earlier one is still the code in use, and its lines are still
-    /// the ones on screen.
+    /// compilation of the same text goes on taking them, as it does in <see cref="Completed"/>.
     /// </summary>
     public void Adopt(DebugUnit unit)
     {
@@ -86,18 +84,21 @@ internal sealed class CSharpDebugController
     }
 
     /// <summary>
-    /// Called when a run of a cell has finished and what it declared has replaced what earlier
-    /// runs of that cell declared. Those earlier compilations stop taking breakpoints.
+    /// Called when a cell that ran without checks has finished, and what it declared has replaced
+    /// what earlier runs of that cell declared. Earlier compilations of different text stop taking
+    /// breakpoints, as they do in <see cref="Adopt"/>. An earlier compilation of the same text goes
+    /// on taking them: a function in another cell may still call it, and its lines are the ones on
+    /// screen.
     /// </summary>
     /// <param name="cellId">The cell that ran.</param>
-    /// <param name="unit">The compilation that ran, or <c>null</c> when the cell ran without checks.</param>
-    public void Completed(Guid cellId, DebugUnit? unit)
+    /// <param name="source">The cell's text, in the form its compilations with checks keep it.</param>
+    public void Completed(Guid cellId, string source)
     {
         lock (_unitsLock)
         {
             foreach (var earlier in _units)
             {
-                if (earlier.CellId == cellId && !earlier.Superseded && !ReferenceEquals(earlier, unit))
+                if (earlier.CellId == cellId && !earlier.Superseded && earlier.Source != source)
                     earlier.Retire();
             }
         }
@@ -190,6 +191,9 @@ internal sealed class CSharpDebugController
     /// </summary>
     internal bool IsSteppingTo(CellFrame frame)
     {
+        // Code its cell no longer shows has no line to highlight, so a step carries on through it.
+        if (_mode != Running && frame.Unit.Superseded) return false;
+
         return _mode switch
         {
             Running => false,

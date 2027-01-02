@@ -277,9 +277,16 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
             else
             {
                 // Functions an earlier cell defined while debugging was on still carry their checks.
-                _debug?.ClearBreakpoints();
+                // Held for the whole run, as a debugged run does, in case the kernel is disposed
+                // under it.
+                var debug = _debug;
+                debug?.ClearBreakpoints();
                 scriptState = await _stateManager!.RunAsync(cleanedCode, _globals, context.CancellationToken)
                     .ConfigureAwait(false);
+
+                // Reached only when the run kept what it declared. One that failed or was stopped
+                // leaves the code of an earlier run in use, and that code keeps its breakpoints.
+                debug?.Completed(context.CellId, BlankPackageDirectives(code));
             }
 
             var outputs = new List<CellOutput>();
@@ -416,8 +423,7 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
 
         // The ordinary path drops package directives from the text, which moves every line below
         // them up. Blanking them keeps each statement on the line the user sees it on.
-        var pausableCode = NuGetReferenceRegex.Replace(
-            NuGetSourceRegex.Replace(code, BlankKeepingLineBreaks), BlankKeepingLineBreaks);
+        var pausableCode = BlankPackageDirectives(code);
 
         var prepared = PreparePausable(debug, pausableCode, context.CellId, ct, out var gaveUp);
         if (gaveUp)
@@ -442,7 +448,7 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
                         return _stateManager!.RunAsync(cleanedCode, _globals, ct);
                     },
                     ct).ConfigureAwait(false);
-                debug.Completed(context.CellId, unit: null);
+                debug.Completed(context.CellId, pausableCode);
                 return ran;
             }
 
@@ -474,7 +480,6 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
                 throw;
             }
 
-            debug.Completed(context.CellId, unit);
             return state;
         }
         finally
@@ -641,6 +646,10 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
 
         return await _workspaceManager!.GetDiagnosticsAsync(code).ConfigureAwait(false);
     }
+
+    private static string BlankPackageDirectives(string code)
+        => NuGetReferenceRegex.Replace(
+            NuGetSourceRegex.Replace(code, BlankKeepingLineBreaks), BlankKeepingLineBreaks);
 
     private static string BlankKeepingLineBreaks(Match match)
     {

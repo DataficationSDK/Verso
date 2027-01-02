@@ -923,6 +923,134 @@ public sealed class CSharpKernelDebugTests
         Assert.AreEqual(0, session.Stops.Count);
     }
 
+    // A function, and a cell that calls it. What the caller calls is settled when the caller is
+    // compiled, so once the function's cell has been run again the caller still calls the code the
+    // function had before.
+    private const string CalledCell = "int f(int n)\n{\n    var y = n + 1;\n    var w = y * 2;\n    return w;\n}";
+    private const string CallingCell = "int g(int n)\n{\n    return f(n);\n}";
+
+    [TestMethod]
+    public async Task AnOrdinaryRerunOfEditedText_StopsTheOlderCodeTakingBreakpoints()
+    {
+        var called = await DebugCell(CalledCell);
+        await DebugCell(CallingCell);
+
+        AssertNoError(await _kernel.ExecuteAsync(
+            "// a line added above\n" + CalledCell, new StubExecutionContext { CellId = called }));
+
+        // Line 4 on screen is now "var y". In the code g still calls, line 4 is "var w".
+        var session = new FakeDebugSession().SetBreakpoints(called, 4);
+        var outputs = await _kernel.DebugAsync("g(1)", new StubExecutionContext(), session);
+
+        AssertNoError(outputs);
+        Assert.AreEqual("4", outputs[^1].Content);
+        Assert.AreEqual(0, session.Stops.Count, "The lines on screen are not the lines of the code g calls.");
+    }
+
+    [DataTestMethod]
+    [DataRow(CalledCell, 3, false)]
+    [DataRow(CalledCell, 3, true)]
+    [DataRow("#i \"nuget: https://api.nuget.org/v3/index.json\"\n" + CalledCell, 4, false)]
+    [DataRow("#i \"nuget: https://api.nuget.org/v3/index.json\"\n" + CalledCell, 4, true)]
+    public async Task ARerunOfTheSameText_LeavesTheOlderCodeTakingBreakpoints(string text, int line, bool debugging)
+    {
+        var called = await DebugCell(text);
+        await DebugCell(CallingCell);
+
+        var rerun = new StubExecutionContext { CellId = called };
+        AssertNoError(debugging
+            ? await _kernel.DebugAsync(text, rerun, new FakeDebugSession())
+            : await _kernel.ExecuteAsync(text, rerun));
+
+        var session = new FakeDebugSession().SetBreakpoints(called, line);
+        AssertNoError(await _kernel.DebugAsync("g(1)", new StubExecutionContext(), session));
+
+        // The code g calls is older, but it is the same text, so its lines are the ones on screen.
+        Assert.AreEqual(1, session.Stops.Count);
+        Assert.AreEqual(called, session.Stops[0].Frames[0].CellId);
+        Assert.AreEqual(line, session.Stops[0].Frames[0].Line);
+        CollectionAssert.DoesNotContain(VariableNames(session.Stops[0]), "y");
+    }
+
+    [DataTestMethod]
+    [DataRow("var broken = ;", DisplayName = "does not compile")]
+    [DataRow("throw new InvalidOperationException();", DisplayName = "throws")]
+    [DataRow("cancel.Cancel();\ncancel.Token.ThrowIfCancellationRequested();", DisplayName = "is stopped")]
+    public async Task AnOrdinaryRerunThatFails_LeavesTheCodeInUseTakingBreakpoints(string failure)
+    {
+        AssertNoError(await _kernel.ExecuteAsync(
+            "var cancel = new System.Threading.CancellationTokenSource();", new StubExecutionContext()));
+        var called = await DebugCell(CalledCell);
+
+        try
+        {
+            var outputs = await _kernel.ExecuteAsync(
+                CalledCell + "\n" + failure, new StubExecutionContext { CellId = called });
+            Assert.IsTrue(outputs.Any(o => o.IsError));
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        // Nothing the failed run declared was kept, so f is still the one the first run left.
+        var session = new FakeDebugSession().SetBreakpoints(called, 3);
+        AssertNoError(await _kernel.DebugAsync("f(1)", new StubExecutionContext(), session));
+
+        Assert.AreEqual(1, session.Stops.Count);
+        Assert.AreEqual(3, session.Stops[0].Frames[0].Line);
+    }
+
+    [TestMethod]
+    public async Task AnOrdinaryRerun_TellsApartSeveralOlderCompilationsOfItsCell()
+    {
+        const string edited = "// a line added above\n" + CalledCell;
+        var called = await DebugCell(CalledCell);
+        await DebugCell("int callsFirst(int n)\n{\n    return f(n);\n}");
+        await DebugCell(edited, called);
+        await DebugCell("int callsSecond(int n)\n{\n    return f(n);\n}");
+
+        AssertNoError(await _kernel.ExecuteAsync(edited, new StubExecutionContext { CellId = called }));
+
+        var session = new FakeDebugSession().SetBreakpoints(called, 4);
+        AssertNoError(await _kernel.DebugAsync("callsFirst(1)", new StubExecutionContext(), session));
+        Assert.AreEqual(0, session.Stops.Count, "The first text is no longer the one on screen.");
+
+        AssertNoError(await _kernel.DebugAsync("callsSecond(1)", new StubExecutionContext(), session));
+        Assert.AreEqual(1, session.Stops.Count, "The second text still is.");
+        Assert.AreEqual(4, session.Stops[0].Frames[0].Line);
+        CollectionAssert.DoesNotContain(VariableNames(session.Stops[0]), "y");
+    }
+
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task SteppingIntoACallToOlderCode_StepsOverIt(bool debugging)
+    {
+        const string edited = "// a line added above\n" + CalledCell;
+        var called = await DebugCell(CalledCell);
+        await DebugCell("int g(int n)\n{\n    var r = f(n);\n    return r;\n}");
+
+        var rerun = new StubExecutionContext { CellId = called };
+        AssertNoError(debugging
+            ? await _kernel.DebugAsync(edited, rerun, new FakeDebugSession())
+            : await _kernel.ExecuteAsync(edited, rerun));
+
+        var session = new FakeDebugSession(
+            DebugResumeAction.StepInto, DebugResumeAction.StepInto, DebugResumeAction.StepInto);
+        var context = new StubExecutionContext();
+        session.SetBreakpoints(context.CellId, 1);
+        var outputs = await _kernel.DebugAsync("g(1)", context, session);
+
+        // The code g calls has lines of its own that the editor no longer shows, so the step ends
+        // at the next statement whose line it does show.
+        AssertNoError(outputs);
+        Assert.AreEqual("4", outputs[^1].Content);
+        CollectionAssert.DoesNotContain(session.Stops.Select(s => s.Frames[0].CellId).ToList(), called);
+        CollectionAssert.AreEqual(
+            new[] { ("", 1), ("g", 3), ("g", 4) },
+            session.Stops.Select(s => (s.Frames[0].Name, s.Frames[0].Line)).ToArray());
+    }
+
     [TestMethod]
     public void Values_AreDescribedBriefly()
     {
@@ -991,6 +1119,14 @@ public sealed class CSharpKernelDebugTests
 
         IEnumerator<int> IEnumerable<int>.GetEnumerator()
             => throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+    }
+
+    /// <summary>Runs a cell with debugging on and nothing to stop at, and hands back the cell's id.</summary>
+    private async Task<Guid> DebugCell(string text, Guid? cellId = null)
+    {
+        var context = new StubExecutionContext { CellId = cellId ?? Guid.NewGuid() };
+        AssertNoError(await _kernel.DebugAsync(text, context, new FakeDebugSession()));
+        return context.CellId;
     }
 
     private async Task<FakeDebugSession> DebugWithBreakpoints(string cell, params int[] lines)
