@@ -296,6 +296,52 @@ public class DebugStopDispatchTests
     }
 
     /// <summary>
+    /// A thread the cell started itself is stopped when the user stops the cell. Nothing catches
+    /// what ends such a thread, and the host has to outlive it: it holds the whole notebook.
+    /// </summary>
+    [TestMethod]
+    public async Task HostProcess_SurvivesACellStoppedOnAThreadOfItsOwn()
+    {
+        using var process = StartHost(out var sent, out var pump);
+
+        try
+        {
+            var (notebookId, cellId) = await StopACellAsync(process, sent,
+                "var t = new System.Threading.Thread(() => {\n" +
+                "    Console.WriteLine(\"thread ran on\");\n" +
+                "});\n" +
+                "t.Start();\n" +
+                "t.Join();\n" +
+                "Console.WriteLine(\"cell ran on\");");
+
+            await SendAsync(process, 6, MethodNames.ExecutionCancel, new { notebookId });
+            await WaitForAsync(() => process.HasExited || sent.Response(5) is not null,
+                Patience, "the run to end after cancel");
+            Assert.IsFalse(process.HasExited, "The host process ended with the cell.");
+
+            var run = ResultOf(sent.Response(5)!.Value, "execution/run");
+            Assert.AreEqual("cancelled", run.GetProperty("status").GetString(), run.ToString());
+            Assert.IsFalse(run.GetProperty("outputs").EnumerateArray()
+                    .Any(o => o.GetProperty("content").GetString()!.Contains("ran on")),
+                $"nothing below the stop may run: {run}");
+
+            // The same cell stops again on a new run, and carries on when asked to.
+            var stopsSoFar = sent.DebugStates().Count(s => StopsAt(s, cellId, 2, "breakpoint"));
+            await SendAsync(process, 7, MethodNames.ExecutionRun, new { notebookId, cellId });
+            await WaitForAsync(() => sent.DebugStates().Count(s => StopsAt(s, cellId, 2, "breakpoint")) > stopsSoFar,
+                Patience, "a stop on the second run");
+            await SendAsync(process, 8, MethodNames.DebugResume, new { notebookId, action = "continue" });
+            var rerun = ResultOf(await WaitForResponseAsync(sent, 7, "execution/run again"), "execution/run");
+            Assert.AreEqual("completed", rerun.GetProperty("status").GetString(), rerun.ToString());
+        }
+        finally
+        {
+            try { if (!process.HasExited) process.Kill(); } catch { }
+            await Task.WhenAny(pump, Task.Delay(TimeSpan.FromSeconds(5)));
+        }
+    }
+
+    /// <summary>
     /// A cell stopped at a breakpoint waits for an answer only its client can give. When the
     /// client goes away without one, the host has to let the cell go, or it would sit in that
     /// run for good and be left behind as a process nobody owns.
@@ -365,7 +411,8 @@ public class DebugStopDispatchTests
 
     // Opens a notebook in the host, runs a cell with a breakpoint on its second line, and
     // returns once the host has said the cell is stopped there. The run is request 5.
-    private static async Task<(string NotebookId, string CellId)> StopACellAsync(Process process, Sent sent)
+    private static async Task<(string NotebookId, string CellId)> StopACellAsync(
+        Process process, Sent sent, string code = Code)
     {
         await WaitForAsync(() => sent.Messages().Any(m =>
                 m.TryGetProperty("method", out var method) && method.GetString() == MethodNames.HostReady),
@@ -375,7 +422,7 @@ public class DebugStopDispatchTests
         var open = await WaitForResponseAsync(sent, 1, "notebook/open");
         var notebookId = ResultOf(open, "notebook/open").GetProperty("notebookId").GetString()!;
 
-        await SendAsync(process, 2, MethodNames.CellAdd, new { notebookId, type = "code", language = "csharp", source = Code });
+        await SendAsync(process, 2, MethodNames.CellAdd, new { notebookId, type = "code", language = "csharp", source = code });
         var cellId = ResultOf(await WaitForResponseAsync(sent, 2, "cell/add"), "cell/add").GetProperty("id").GetString()!;
 
         await SendAsync(process, 3, MethodNames.DebugSetEnabled, new { notebookId, enabled = true });

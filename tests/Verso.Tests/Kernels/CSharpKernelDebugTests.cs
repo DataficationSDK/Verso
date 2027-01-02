@@ -646,6 +646,162 @@ public sealed class CSharpKernelDebugTests
         Assert.AreEqual("2", outputs[^1].Content);
     }
 
+    // In the tests below the threads catch what ends their stop, so a failure is one failed test.
+    // Threads that catch nothing are covered by StoppedThreadTests, in a process of their own.
+
+    [TestMethod]
+    public async Task EndingAStopOnAThreadTheCellWaitsFor_EndsTheCellAtItsNextStatement()
+    {
+        var seen = await EndAStopOnAThreadOfTheCell("""
+            worker.Join();
+            note("below the wait");
+            """);
+
+        CollectionAssert.AreEqual(new[] { "worker ended" }, seen);
+    }
+
+    [TestMethod]
+    public async Task EndingAStopOnAThreadTheCellWaitsFor_LetsTheCellTidyUp()
+    {
+        var seen = await EndAStopOnAThreadOfTheCell("""
+            try
+            {
+                worker.Join();
+                note("below the wait");
+            }
+            catch (OperationCanceledException)
+            {
+                note("caught");
+                throw;
+            }
+            finally
+            {
+                note("tidied");
+            }
+            note("below the block");
+            """);
+
+        CollectionAssert.AreEqual(new[] { "worker ended", "caught", "tidied" }, seen);
+    }
+
+    [TestMethod]
+    public async Task EndingAStopInAFunctionTheCellCalls_LetsTheCellTidyUp()
+    {
+        using var cts = new CancellationTokenSource();
+        var context = new StubExecutionContext { CancellationToken = cts.Token };
+        var seen = Notes(context);
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 4);
+        session.OnStop = _ => cts.Cancel();
+
+        await Assert.ThrowsExceptionAsync<OperationCanceledException>(() => _kernel.DebugAsync("""
+            var note = Variables.Get<Action<string>>("note");
+            void Work()
+            {
+                note("ran on");
+            }
+            try
+            {
+                Work();
+            }
+            finally
+            {
+                note("tidied");
+            }
+            note("below the block");
+            """, context, session));
+
+        CollectionAssert.AreEqual(new[] { "tidied" }, seen.ToArray());
+    }
+
+    [TestMethod]
+    public async Task AThreadWaitingItsTurnToStop_DoesNotRunOn_WhenTheRunIsStoppedAndGone()
+    {
+        using var cts = new CancellationTokenSource();
+        using var firstStopped = new ManualResetEventSlim();
+        using var letGo = new ManualResetEventSlim();
+        var context = new StubExecutionContext { CancellationToken = cts.Token };
+        var seen = Notes(context);
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 6);
+        session.OnStop = _ =>
+        {
+            firstStopped.Set();
+            letGo.Wait();
+        };
+
+        try
+        {
+            // The cell waits only until one thread is stopped and the other is held behind it, and
+            // then finishes with both of them still there.
+            var run = Task.Run(() => _kernel.DebugAsync("""
+                var note = Variables.Get<Action<string>>("note");
+                void Work()
+                {
+                    try
+                    {
+                        note("ran on");
+                    }
+                    catch (OperationCanceledException) { note("ended"); }
+                }
+                var workers = new[] { new System.Threading.Thread(Work), new System.Threading.Thread(Work) };
+                foreach (var worker in workers) worker.Start();
+                while (!workers.All(w => w.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin)))
+                    System.Threading.Thread.Sleep(5);
+                """, context, session));
+
+            Assert.IsTrue(firstStopped.Wait(Patience));
+            AssertNoError(await run.WaitAsync(Patience));
+            cts.Cancel();
+        }
+        finally
+        {
+            letGo.Set();
+        }
+
+        Assert.IsTrue(SpinWait.SpinUntil(() => seen.Count == 2, Patience), "A thread is still held.");
+        CollectionAssert.AreEqual(new[] { "ended", "ended" }, seen.ToArray());
+        Assert.AreEqual(1, session.Stops.Count);
+    }
+
+    // Runs a cell whose worker thread stops, ends that stop, and hands back what was noted.
+    private async Task<string[]> EndAStopOnAThreadOfTheCell(string rest)
+    {
+        using var cts = new CancellationTokenSource();
+        var context = new StubExecutionContext { CancellationToken = cts.Token };
+        var seen = Notes(context);
+        var session = new FakeDebugSession().SetBreakpoints(context.CellId, 6);
+        session.OnStop = _ => cts.Cancel();
+
+        await Assert.ThrowsExceptionAsync<OperationCanceledException>(() => _kernel.DebugAsync("""
+            var note = Variables.Get<Action<string>>("note");
+            var worker = new System.Threading.Thread(() =>
+            {
+                try
+                {
+                    note("worker ran on");
+                }
+                catch (OperationCanceledException) { note("worker ended"); }
+            });
+            worker.Start();
+
+            """ + rest, context, session));
+
+        // The next debugged run stops and carries on as usual.
+        var next = new StubExecutionContext();
+        var nextSession = new FakeDebugSession().SetBreakpoints(next.CellId, 2);
+        var outputs = await _kernel.DebugAsync("var a = 1;\nvar b = a + 1;\nb", next, nextSession);
+        Assert.AreEqual(1, nextSession.Stops.Count);
+        Assert.AreEqual("2", outputs[^1].Content);
+
+        return seen.ToArray();
+    }
+
+    private static System.Collections.Concurrent.ConcurrentQueue<string> Notes(StubExecutionContext context)
+    {
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        context.Variables.Set("note", (Action<string>)seen.Enqueue);
+        return seen;
+    }
+
     [TestMethod]
     public async Task ACellThatDoesNotCompile_ReportsTheSameErrorAsAnOrdinaryRun()
     {
