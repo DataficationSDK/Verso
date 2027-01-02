@@ -980,23 +980,23 @@ internal sealed class FSharpCellRewriter
     /// </summary>
     private bool AppliesQuotingMember(SynExpr application)
     {
-        SynExpr applied;
+        Range? member;
         SynExpr arguments;
         switch (application)
         {
             case SynExpr.App app:
-                applied = app.funcExpr;
+                member = NameApplied(app.funcExpr);
                 arguments = app.argExpr;
                 break;
             case SynExpr.New created:
-                applied = created;
+                member = created.targetType.Range;
                 arguments = created.expr;
                 break;
             default:
                 return true;
         }
 
-        if (_rules.QuotingCalls && _quotingCalls.Any(use => Within(use, applied.Range))) return true;
+        if (_rules.QuotingCalls && member is not null && _quotingCalls.Any(use => Names(use, member.Value))) return true;
         if (!_rules.QuotingSetters) return false;
 
         // A named argument, `Name = value`, can set a property of what the call makes.
@@ -1008,14 +1008,67 @@ internal sealed class FSharpCellRewriter
         return false;
     }
 
+    /// <summary>
+    /// Where the name of the thing an application applies is written, or <c>null</c> when it is a
+    /// lambda, which has none.
+    /// </summary>
+    /// <remarks>
+    /// Only the name counts. The expression applied can hold calls of its own: in
+    /// <c>xs |&gt; List.map (fun x -&gt; ...) |&gt; List.sum</c> the lambda is part of what the last
+    /// pipe applies. A member used in there quotes nothing but its own arguments, and is asked
+    /// about when the visit reaches it. Where the applied expression is of a shape not listed here,
+    /// the whole of it stands for its name, which leaves a lambda alone rather than guessing.
+    /// </remarks>
+    private static Range? NameApplied(SynExpr applied)
+    {
+        while (true)
+        {
+            switch (applied)
+            {
+                case SynExpr.Paren paren:
+                    applied = paren.expr;
+                    continue;
+                case SynExpr.Typed typed:
+                    applied = typed.expr;
+                    continue;
+                case SynExpr.TypeApp typeApp:
+                    applied = typeApp.expr;
+                    continue;
+                case SynExpr.App app:
+                    // `M a b` applies what `M a` gives back, and M is still the member called.
+                    applied = app.funcExpr;
+                    continue;
+                case SynExpr.DotGet dotGet:
+                    return dotGet.longDotId.Range;
+                case SynExpr.Lambda or SynExpr.MatchLambda:
+                    return null;
+                default:
+                    return applied.Range;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the use of a symbol is the one written at <paramref name="name"/>. A use is reported
+    /// either at the name alone or, for some members called on the result of an expression, from
+    /// the start of that expression to the end of the name.
+    /// </summary>
+    private static bool Names(Range use, Range name)
+        => Within(use, name)
+            || (Within(name, use) && use.EndLine == name.EndLine && use.EndColumn == name.EndColumn);
+
     private bool SetsQuotingProperty(SynExpr set)
     {
         if (!_rules.QuotingSetters) return false;
+
+        // The object whose property is set, and the value it is given, can use members of their own.
+        if (set is SynExpr.DotSet { longDotId: var property })
+            return _quotingProperties.Concat(_quotingCalls).Any(use => Names(use, property.Range));
+
         var target = set switch
         {
             SynExpr.LongIdentSet longIdentSet => longIdentSet.longDotId.Range,
             SynExpr.Set plainSet => plainSet.targetExpr.Range,
-            SynExpr.DotSet dotSet => dotSet.Range,
             _ => set.Range,
         };
         return _quotingProperties.Any(use => Within(use, target)) || _quotingCalls.Any(use => Within(use, target));

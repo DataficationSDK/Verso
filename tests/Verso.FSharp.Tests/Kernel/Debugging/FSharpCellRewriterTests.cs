@@ -1099,6 +1099,103 @@ public sealed class FSharpCellRewriterTests
     }
 
     [TestMethod]
+    public void ALambdaThatCallsAMemberThatMayQuote_KeepsItsOwnStops()
+    {
+        // Serialize takes a value of any type, so a lambda handed to it directly could be quoted.
+        // A lambda that only calls it, in the middle of a larger application, is code.
+        using var harness = RunQuoting(
+            Cell(
+                "let xs = [ 1; 2 ]",
+                "xs |> List.map (fun x ->",
+                "    let json = System.Text.Json.JsonSerializer.Serialize(x)",
+                "    json.Length)",
+                "|> List.sum"),
+            Cell(
+                "List.fold (fun acc (x: int) ->",
+                "    let json = System.Text.Json.JsonSerializer.Serialize(x)",
+                "    acc + json) \"\" [ 1; 2 ]"),
+            Cell(
+                "System.Text.Json.JsonSerializer.Deserialize<int list>(\"[1,2]\")",
+                "|> List.map (fun x ->",
+                "    let y = x + 1",
+                "    y * 2)"),
+            Cell(
+                "let job = new System.Threading.Tasks.Task<string>(fun () ->",
+                "    let json = System.Text.Json.JsonSerializer.Serialize(5)",
+                "    json)",
+                "job.RunSynchronously()",
+                "job.Result"),
+            Cell(
+                "type Holder() =",
+                "    member val F : System.Func<int, string> = null with get, set",
+                "let holder = Holder()",
+                "let get () = holder",
+                "get().F <- (fun x ->",
+                "    let json = System.Text.Json.JsonSerializer.Serialize(x)",
+                "    json)",
+                "holder.F.Invoke 5"));
+
+        CollectionAssert.IsSubsetOf(new[] { 3, 4 }, StoppedLines(harness, 0));
+        CollectionAssert.IsSubsetOf(new[] { 2, 3 }, StoppedLines(harness, 1));
+        CollectionAssert.IsSubsetOf(new[] { 3, 4 }, StoppedLines(harness, 2));
+        CollectionAssert.IsSubsetOf(new[] { 2, 3 }, StoppedLines(harness, 3));
+        CollectionAssert.IsSubsetOf(new[] { 6, 7 }, StoppedLines(harness, 4));
+    }
+
+    [TestMethod]
+    public void AMemberThatQuotes_IsFoundHoweverItIsReached()
+    {
+        // The member that quotes is called on the result of an expression, at the end of a chain,
+        // ahead of a pipe, through parentheses, with `new`, or by setting a property of a result.
+        using var harness = RunQuoting(
+            Cell(
+                "open System.Linq",
+                "let q =",
+                "    [1; 2; 3].AsQueryable().Where(fun x ->",
+                "        x > 1).Select(fun x ->",
+                "        x * 2)",
+                "q |> Seq.toList |> List.map (fun x ->",
+                "    let y = x + 1",
+                "    y)",
+                "q.Expression.ToString()"),
+            Cell(
+                "[1; 2; 3].AsQueryable().Where(fun x ->",
+                "    x > 1)",
+                "|> Seq.toList"),
+            Cell(
+                "[1; 2].AsQueryable().Select<int, int>(fun x ->",
+                "    x + 1).Expression.ToString()"),
+            Cell(Expressions + "type G() =",
+                "    member _.Id<'T>(x: 'T) = x",
+                "let make () = G()",
+                "let e = make().Id<Expression<Func<int,int>>>(fun x ->",
+                "    x + 1)",
+                "e.ToString()"),
+            Cell(Expressions + "type C<'T>(e: Expression<Func<int,int>>) =",
+                "    member _.S = e.ToString()",
+                "let c = new C<int>(fun x ->",
+                "    x + 1)",
+                "c.S"),
+            Cell(Expressions + "type H() =",
+                "    member val E : Expression<Func<int,int>> = null with get, set",
+                "let h = H()",
+                "let get () = h",
+                "get().E <- (fun x ->",
+                "    x + 1)",
+                "h.E.ToString()"),
+            Cell(
+                "type Q =",
+                "    static member Of([<ReflectedDefinition>] e: Quotations.Expr<int -> int>) = e.ToString()",
+                "(Q.Of) (fun x ->",
+                "    x + 1)"));
+
+        CollectionAssert.DoesNotContain(StoppedLines(harness, 0), 4);
+        CollectionAssert.DoesNotContain(StoppedLines(harness, 0), 5);
+        CollectionAssert.IsSubsetOf(new[] { 7, 8 }, StoppedLines(harness, 0));
+        CollectionAssert.DoesNotContain(StoppedLines(harness, 1), 2);
+    }
+
+    [TestMethod]
     public void OrdinaryMemberCalls_KeepTheStopsInsideTheirLambdas()
     {
         using var harness = RunQuoting(
