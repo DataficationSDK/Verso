@@ -142,13 +142,14 @@ public sealed class CellFrame : IDisposable
 /// <param name="Method">Index of the function the statement is in, or -1 outside any function.</param>
 /// <param name="Names">The variables in scope at the statement, in the order their values are captured.</param>
 /// <param name="TypeNames">The declared type of each variable, as written or inferred in the cell.</param>
-internal sealed record ProbeInfo(int Line, int EndLine, int Method, string[] Names, string[] TypeNames);
+internal sealed record ProbeInfo(int Line, int EndLine, int Method, string[] Names, string[] TypeNames)
+    : IDebugStatement;
 
 /// <summary>
 /// One compiled cell that can be paused: its statements, its functions, and which statements
 /// carry a breakpoint right now.
 /// </summary>
-internal sealed class DebugUnit
+internal sealed class DebugUnit : IDebugUnit
 {
     private bool[] _breaks;
     private CSharpDebugController _controller;
@@ -168,6 +169,7 @@ internal sealed class DebugUnit
     public CSharpDebugController Controller => Volatile.Read(ref _controller);
     public Guid CellId { get; }
     public ProbeInfo[] Probes { get; private set; }
+    IDebugStatement[] IDebugUnit.Statements => Probes;
     public string[] Methods { get; private set; }
 
     /// <summary>The frame for the cell's code outside any function.</summary>
@@ -221,42 +223,5 @@ internal sealed class DebugUnit
         SetBreaks(Array.Empty<bool>());
         Probes = Array.Empty<ProbeInfo>();
         Methods = Array.Empty<string>();
-    }
-
-    /// <summary>
-    /// Marks the statements a set of breakpoint lines lands on. A line with a statement starting
-    /// on it takes that statement. Otherwise a line inside a statement that spans several takes
-    /// the innermost such statement, and any other line takes the next statement below it.
-    /// </summary>
-    public static bool[] Bind(ProbeInfo[] probes, IReadOnlyCollection<int> lines)
-    {
-        var breaks = new bool[probes.Length];
-        foreach (var line in lines)
-        {
-            var bound = -1;
-            var containing = -1;
-            var next = -1;
-
-            for (var i = 0; i < probes.Length; i++)
-            {
-                var probe = probes[i];
-                if (probe.Line == line)
-                {
-                    bound = i;
-                    break;
-                }
-
-                if (probe.Line < line && line <= probe.EndLine
-                    && (containing < 0 || probe.Line >= probes[containing].Line))
-                    containing = i;
-
-                if (probe.Line > line && (next < 0 || probe.Line < probes[next].Line))
-                    next = i;
-            }
-
-            if (bound < 0) bound = containing >= 0 ? containing : next;
-            if (bound >= 0) breaks[bound] = true;
-        }
-        return breaks;
     }
 }

@@ -1,4 +1,4 @@
-namespace Verso.Kernels;
+namespace Verso.Kernels.Debugging;
 
 /// <summary>
 /// One of a running cell's console streams, collected as text until the kernel puts it in the cell.

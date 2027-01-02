@@ -58,6 +58,18 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
+  <data name="Debug_FSharp_CellLoadsCode" xml:space="preserve">
+    <value>[!!Thïš çéll lòàdš à šçrïpt òr à référéñçé, whïçh débùggïñg çàññòt prépàré ÿét, šò ït ràñ wïthòùt štòppïñg àt ïtš bréàkpòïñtš.···!!]</value>
+  </data>
+  <data name="Debug_FSharp_CellNotPausable" xml:space="preserve">
+    <value>[!!Thïš çéll çòùld ñòt bé prépàréd fòr débùggïñg, šò ït ràñ wïthòùt štòppïñg àt ïtš bréàkpòïñtš.···!!]</value>
+  </data>
+  <data name="Debug_FSharp_HostUnsupported" xml:space="preserve">
+    <value>[!!Débùggïñg F# çéllš ïš ñòt àvàïlàblé ïñ thïš hòšt, šò thïš çéll ràñ wïthòùt štòppïñg àt ïtš bréàkpòïñtš.···!!]</value>
+  </data>
+  <data name="Debug_FSharp_NoVariables" xml:space="preserve">
+    <value>[!!Thïš çéll'š vàrïàbléš çòùld ñòt bé prépàréd fòr débùggïñg, šò ït štòpš àt ïtš bréàkpòïñtš wïthòùt šhòwïñg thém.···!!]</value>
+  </data>
   <data name="Extension_Description" xml:space="preserve">
     <value>[!!F# Ïñtéràçtïvé làñgùàgé kérñél éxtéñšïòñ fòr Véršò ñòtébòòkš.···!!]</value>
   </data>

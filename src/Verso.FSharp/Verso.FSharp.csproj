@@ -36,6 +36,18 @@
     <InternalsVisibleTo Include="Verso.FSharp.Tests" />
   </ItemGroup>
 
+  <!--
+    This project and Verso each pause cells of their own language, and what is the same in
+    both lives in src/Shared/Debugging. Those files are compiled into each assembly rather than
+    put in Verso.Abstractions, which would make them public API, or in an assembly of their own,
+    which would be one more to ship and load. Everything in them has to stay internal, because the
+    hosts reference both assemblies. For the same reason no project may be given the internals of
+    both: it would see every one of these types twice, and code naming one would not compile.
+  -->
+  <ItemGroup>
+    <Compile Include="..\Shared\Debugging\*.cs" LinkBase="Shared\Debugging" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="FSharp.Compiler.Service" Version="43.12.202" />
     <PackageReference Include="NuGet.Protocol" Version="6.9.1" />

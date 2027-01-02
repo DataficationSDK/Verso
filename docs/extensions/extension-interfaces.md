@@ -775,7 +775,7 @@ A classification usually falls out of the same type check as `GetDiagnosticsAsyn
 
 ### IDebuggableKernel
 
-Lets a kernel stop a running cell at a line and wait to be told how to carry on. Implemented alongside `ILanguageKernel`; the C# and Python kernels implement it. A kernel that does gains the breakpoint margin in its cells, the Debug panel, and stepping, in every front end, with no UI of its own. See the [debugging guide](../guides/debugging-cells.md) for what the user sees.
+Lets a kernel stop a running cell at a line and wait to be told how to carry on. Implemented alongside `ILanguageKernel`; the C#, F# and Python kernels implement it. A kernel that does gains the breakpoint margin in its cells, the Debug panel, and stepping, in every front end, with no UI of its own. See the [debugging guide](../guides/debugging-cells.md) for what the user sees.
 
 | Member | Type | Description |
 |---|---|---|
@@ -783,7 +783,7 @@ Lets a kernel stop a running cell at a line and wait to be told how to carry on.
 
 The host calls `DebugAsync` in place of `ExecuteAsync` while debugging is turned on for the notebook, and `ExecuteAsync` otherwise, so a kernel pays for debugging only when it is asked for. Only cells the user runs are debugged. Code a layout, a toolbar action, or another extension runs on the notebook's behalf goes through `ExecuteAsync`.
 
-The kernel does the stopping itself. Nothing attaches to the process, which is what lets one notebook host debug a kernel that runs in process, one that runs in a child process, and one that runs somewhere else entirely. How a kernel notices that it has reached a line is its own business: the C# kernel rewrites the cell so each statement checks first, and the Python kernel asks the interpreter to report lines.
+The kernel does the stopping itself. Nothing attaches to the process, which is what lets one notebook host debug a kernel that runs in process, one that runs in a child process, and one that runs somewhere else entirely. How a kernel notices that it has reached a line is its own business: the C# and F# kernels rewrite the cell so each statement checks first, and the Python kernel asks the interpreter to report lines.
 
 #### IDebugSession
 
@@ -820,6 +820,7 @@ A stop is `DebugStop(Reason, Frames)`. `Reason` is `DebugStopReason.Breakpoint` 
 - **Wait where a cancel can reach you.** `StopAsync` is cancelled when the run is. A kernel that waits on something else as well, such as a reply from a child process, has to end that wait too.
 - **Never block a thread the host needs.** A stop lasts as long as the user takes. Run the cell on a thread of its own if the caller's thread might be one the host uses for anything else.
 - **Fall back rather than fail.** A cell the kernel cannot prepare for stopping should say so and run normally.
+- **A prepared cell must mean what the cell meant.** A kernel that changes a cell's code to make it pausable should check the changed code against the cell before running it, and run the cell as written when it cannot show the two are the same. A change that still compiles but does something else is worse than no stop at all.
 
 `Verso.Testing` ships `FakeDebugSession`, which holds breakpoints, records every stop, and answers each from a list of actions, so a kernel's stepping can be tested without a host (see [Testing Extensions](testing-extensions.md)).
 

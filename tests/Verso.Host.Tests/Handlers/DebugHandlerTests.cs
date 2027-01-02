@@ -689,6 +689,20 @@ public class DebugHandlerTests
     }
 
     [TestMethod]
+    public async Task GetLanguages_ReportsFSharpCanPause()
+    {
+        var (session, notebookId, _) = await CreateOpenSessionAsync();
+        await using (session)
+        {
+            var languages = NotebookHandler.HandleGetLanguages(session.GetSession(notebookId)).Languages;
+
+            var fsharp = languages.SingleOrDefault(l => l.Id == "fsharp");
+            Assert.IsNotNull(fsharp, "the built-in F# kernel should be registered");
+            Assert.IsTrue(fsharp!.SupportsDebugging);
+        }
+    }
+
+    [TestMethod]
     public async Task GetLanguages_ThroughTheDispatcher_CarriesSupportsDebugging()
     {
         var (session, notebookId, _) = await CreateOpenSessionAsync();

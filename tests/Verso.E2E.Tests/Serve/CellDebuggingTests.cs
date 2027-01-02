@@ -20,6 +20,9 @@ public sealed class CellDebuggingTests : MotusTestBase
     private const string Defining = "int Square(int n)\n{\n    var result = n * n;\n    return result;\n}\n\nvar seed = 3;";
     private const string Calling = "var total = 0;\nfor (var i = 1; i <= 2; i++)\n{\n    total += Square(i + seed);\n}\ntotal";
 
+    private const string FSharpDefining = "let square n =\n    let result = n * n\n    result\n\nlet seed = 3";
+    private const string FSharpCalling = "let mutable total = 0\nfor i in 1 .. 2 do\n    total <- total + square (i + seed)\ntotal";
+
     private static VersoServer s_server = null!;
     private ScratchDirectory _scratch = null!;
 
@@ -121,6 +124,50 @@ public sealed class CellDebuggingTests : MotusTestBase
         await WaitForAsync(
             "document.querySelectorAll('.verso-debug-stopped-line').length === 0",
             "the highlight to go once the cell had finished");
+    }
+
+    [TestMethod]
+    public async Task AnFSharpCell_StopsAtItsBreakpoint_StepsIntoAnotherCell_AndRunsOn()
+    {
+        await OpenAsync(Notebooks.VersoWithFSharpSources(FSharpDefining, FSharpCalling));
+        await TurnDebuggingOnAsync();
+
+        // The defining cell runs with debugging on, which is what lets a later step go into it.
+        await RunCellAsync(0);
+        await WaitForCellStatusAsync(0, "success");
+
+        await ClickMarginAsync(cellIndex: 1, line: 3);
+        await WaitForTextAsync(".verso-debug-breakpoint-row", "Cell 2, line 3");
+
+        await RunCellAsync(1);
+        await WaitForTextAsync(".verso-debug-status", "Stopped at a breakpoint", RunTimeoutMs);
+        await WaitForTextAsync(".verso-debug-status", "Cell 2, line 3");
+        var atStop = await VariablesAsync();
+        CollectionAssert.AreEquivalent(
+            new[] { "i int 1", "total int 0", "seed int 3" },
+            atStop,
+            "The stop should list the loop's variable, the cell's own value, and what an earlier cell declared: " + string.Join(" | ", atStop));
+
+        await ControlAsync("Step into");
+        await WaitForTextAsync(".verso-debug-status", "Cell 1, line 2");
+        CollectionAssert.AreEqual(new[] { "n int 4" }, await VariablesAsync());
+        CollectionAssert.AreEqual(
+            new[] { "square Cell 1, line 2", "Cell 2 Line 3" },
+            await TextsAsync(".verso-debug-panel .verso-panel-row[aria-pressed]"),
+            "The call stack should name the function first and the cell that called it second.");
+
+        await ControlAsync("Step out");
+        await WaitForTextAsync(".verso-debug-status", "Cell 2, line 3");
+        CollectionAssert.Contains(await VariablesAsync(), "total int 16");
+
+        await Page.Locator(".verso-debug-breakpoint-remove").ClickAsync();
+        await WaitForAsync("document.querySelectorAll('.verso-debug-breakpoint-row').length === 0", "the breakpoint to be removed");
+        await ControlAsync("Continue");
+
+        await WaitForCellStatusAsync(1, "success");
+        await WaitForAsync(
+            "document.querySelectorAll('.verso-cell')[1].innerText.includes('41')",
+            "the cell to show its result once it had run on");
     }
 
     [TestMethod]
@@ -459,9 +506,9 @@ public sealed class CellDebuggingTests : MotusTestBase
 
     private ILocator DebugToggle => Page.Locator("button.verso-toolbar-toggle[aria-label='Debug']");
 
-    private async Task OpenAsync()
+    private async Task OpenAsync(string? notebookText = null)
     {
-        var notebook = _scratch.Write("debugging.verso", Notebooks.VersoWithSources(Defining, Calling));
+        var notebook = _scratch.Write("debugging.verso", notebookText ?? Notebooks.VersoWithSources(Defining, Calling));
         await Page.GotoAsync(s_server.UrlFor(notebook));
 
         // The editors are attached once the interactive circuit is up.

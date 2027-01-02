@@ -46,6 +46,10 @@ public static class Notebooks
     public static string VersoWithSources(params string[] sources)
         => Verso(sources.Select(source => (Guid.NewGuid(), source)));
 
+    /// <summary>A .verso notebook with one F# cell per source.</summary>
+    public static string VersoWithFSharpSources(params string[] sources)
+        => Verso(sources.Select(source => (Guid.NewGuid(), source)), "fsharp");
+
     /// <summary>A line far wider than any editor.</summary>
     public static string WideLine => "var wide = \"" + new string('x', 400) + "\";";
 
@@ -56,16 +60,16 @@ public static class Notebooks
     public static string Lines(int count, string prefix)
         => string.Join("\n", Enumerable.Range(1, count).Select(i => $"var {prefix}{i} = {i};"));
 
-    private static string Verso(IEnumerable<(Guid Id, string Source)> cells)
+    private static string Verso(IEnumerable<(Guid Id, string Source)> cells, string language = "csharp")
         => System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object>
         {
             ["verso"] = "1.0",
-            ["metadata"] = new Dictionary<string, object> { ["defaultKernel"] = "csharp" },
+            ["metadata"] = new Dictionary<string, object> { ["defaultKernel"] = language },
             ["cells"] = cells.Select(c => new Dictionary<string, object>
             {
                 ["id"] = c.Id.ToString(),
                 ["type"] = "code",
-                ["language"] = "csharp",
+                ["language"] = language,
                 ["source"] = c.Source
             })
         });

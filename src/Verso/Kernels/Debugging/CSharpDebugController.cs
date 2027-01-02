@@ -32,11 +32,8 @@ internal sealed class CSharpDebugController
     // ToString the cell wrote, say) and that code must not try to stop in turn.
     [ThreadStatic] private static bool t_describing;
 
-    private readonly object _unitsLock = new();
-    private readonly List<DebugUnit> _units = new();
-
-    // Every unit this kernel ever created, adopted or not, so all of them can be cut loose.
-    private readonly List<DebugUnit> _created = new();
+    // The cells compiled so far, and the lock that guards them.
+    private readonly DebuggedCells _cells = new();
 
     // Held for as long as a cell is stopped, so a second thread reaching a breakpoint waits here
     // rather than running on past it.
@@ -58,59 +55,29 @@ internal sealed class CSharpDebugController
     public DebugUnit CreateUnit(Guid cellId, string source, ProbeInfo[] probes, string[] methods, out int handle)
     {
         var unit = new DebugUnit(this, cellId, source, probes, methods);
-        lock (_unitsLock) _created.Add(unit);
+        _cells.Add(unit);
         handle = CellProbes.Register(unit);
         return unit;
     }
 
     /// <summary>
-    /// Takes on a cell that is about to run. An earlier compilation of different text stops taking
-    /// breakpoints here, since the lines the user sees now belong to the newer text. An earlier
-    /// compilation of the same text goes on taking them until this run has finished: should the
-    /// run be stopped or fail, that earlier one is still the code in use, and its lines are still
-    /// the ones on screen.
+    /// Takes on a cell that is about to run, and gives it the breakpoints set in it. See
+    /// <see cref="DebuggedCells.Adopt"/> for what becomes of earlier compilations of the cell.
     /// </summary>
     public void Adopt(DebugUnit unit)
     {
-        lock (_unitsLock)
-        {
-            foreach (var earlier in _units)
-            {
-                if (earlier.CellId == unit.CellId && !earlier.Superseded && earlier.Source != unit.Source)
-                    earlier.Retire();
-            }
-            _units.Add(unit);
-        }
-
+        _cells.Adopt(unit);
         RebindBreakpoints();
     }
 
-    /// <summary>
-    /// Called when a run of a cell has finished and what it declared has replaced what earlier
-    /// runs of that cell declared. Those earlier compilations stop taking breakpoints.
-    /// </summary>
-    /// <param name="cellId">The cell that ran.</param>
-    /// <param name="unit">The compilation that ran, or <c>null</c> when the cell ran without checks.</param>
-    public void Completed(Guid cellId, DebugUnit? unit)
-    {
-        lock (_unitsLock)
-        {
-            foreach (var earlier in _units)
-            {
-                if (earlier.CellId == cellId && !earlier.Superseded && !ReferenceEquals(earlier, unit))
-                    earlier.Retire();
-            }
-        }
-    }
+    /// <inheritdoc cref="DebuggedCells.Completed"/>
+    public void Completed(Guid cellId, DebugUnit? unit) => _cells.Completed(cellId, unit);
 
     /// <summary>
     /// Called when a run ended early, stopped by the user or thrown out of. Nothing it declared
     /// was kept, so its compilation is not the code in use and takes no more breakpoints.
     /// </summary>
-    public void Abandoned(DebugUnit unit)
-    {
-        lock (_unitsLock) unit.Retire();
-    }
+    public void Abandoned(DebugUnit unit) => _cells.Abandoned(unit);
 
     /// <summary>
     /// Starts a debugged run. Breakpoints are read now and again whenever they change.
@@ -145,14 +112,7 @@ internal sealed class CSharpDebugController
     /// Called when a cell runs with debugging off, so functions compiled earlier with probes stop
     /// asking to pause.
     /// </summary>
-    public void ClearBreakpoints()
-    {
-        lock (_unitsLock)
-        {
-            foreach (var unit in _units)
-                unit.ClearBreaks();
-        }
-    }
+    public void ClearBreakpoints() => _cells.ClearBreakpoints();
 
     /// <summary>
     /// Called when the kernel is disposed. Code compiled earlier can outlive it on a thread of its
@@ -161,29 +121,10 @@ internal sealed class CSharpDebugController
     public void Release()
     {
         EndRun();
-        lock (_unitsLock)
-        {
-            foreach (var unit in _created)
-                unit.Detach();
-            _created.Clear();
-            _units.Clear();
-        }
+        _cells.Release();
     }
 
-    private void RebindBreakpoints()
-    {
-        var session = _session;
-        if (session is null) return;
-
-        lock (_unitsLock)
-        {
-            foreach (var unit in _units)
-            {
-                if (unit.Superseded) continue;
-                unit.SetBreaks(DebugUnit.Bind(unit.Probes, session.GetBreakpoints(unit.CellId)));
-            }
-        }
-    }
+    private void RebindBreakpoints() => _cells.RebindBreakpoints(_session);
 
     /// <summary>
     /// Whether a step in progress ends at this frame's next statement.

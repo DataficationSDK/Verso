@@ -104,7 +104,7 @@ Comparison runs from the Compare panel and stays on while you keep working, so c
 
 ### Cell Debugging
 
-Turn debugging on from the Debug panel and C# and Python cells gain a breakpoint margin. Run a cell and it stops at the line you marked, with the call stack and the variables in scope beside it; from there you continue, step over a line, step into a function defined in another cell, or step out again.
+Turn debugging on from the Debug panel and C#, F# and Python cells gain a breakpoint margin. Run a cell and it stops at the line you marked, with the call stack and the variables in scope beside it; from there you continue, step over a line, step into a function defined in another cell, or step out again.
 
 ![A C# cell stopped at a breakpoint, with the Debug panel showing the call stack and the variables in scope](docs/guides/debugging-cells.png)
 

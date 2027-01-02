@@ -58,6 +58,18 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
+  <data name="Debug_FSharp_CellLoadsCode" xml:space="preserve">
+    <value>このセルはスクリプトまたは参照を読み込んでおり、これはまだデバッグ用に準備できないため、ブレークポイントで停止せずに実行されました。</value>
+  </data>
+  <data name="Debug_FSharp_CellNotPausable" xml:space="preserve">
+    <value>このセルはデバッグ用に準備できなかったため、ブレークポイントで停止せずに実行されました。</value>
+  </data>
+  <data name="Debug_FSharp_HostUnsupported" xml:space="preserve">
+    <value>このホストでは F# セルのデバッグを利用できないため、このセルはブレークポイントで停止せずに実行されました。</value>
+  </data>
+  <data name="Debug_FSharp_NoVariables" xml:space="preserve">
+    <value>このセルの変数はデバッグ用に準備できなかったため、ブレークポイントでは停止しますが、変数は表示されません。</value>
+  </data>
   <data name="Extension_Description" xml:space="preserve">
     <value>Verso ノートブック向けの F# Interactive 言語カーネル拡張機能。</value>
   </data>
