@@ -29,6 +29,11 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
         @"^\s*using\s+(?!static\b)(?!var\b)(?!var\s)(?!\()([A-Za-z_][\w]*(?:\s*\.\s*[A-Za-z_][\w]*)*)\s*;",
         RegexOptions.Compiled | RegexOptions.Multiline);
 
+    // How many times a cell is compiled, less the reads refused so far, before its checks are
+    // written without variables. Each retry follows one stage of the compiler, so a cell should
+    // not need more than two. The limit is there so that no run waits on a string of them.
+    private const int MaxCompileAttempts = 4;
+
     private readonly CSharpKernelOptions _options;
     private SemaphoreSlim _executionLock = new(1, 1);
     private ScriptStateManager? _stateManager;
@@ -503,8 +508,9 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
 
             accepted = true;
 
-            // Reading a variable to show it can be what breaks the build, in a corner the analysis
-            // did not foresee. Stopping without variables is still worth having.
+            // Reading a variable to show it can be what breaks the build. The reads the compiler
+            // refuses are taken out and the rest kept. Should that not be enough, stopping without
+            // variables is still worth having.
             foreach (var captureVariables in new[] { true, false })
             {
                 var plan = CSharpCellInstrumenter.Analyze(compilation, code, captureVariables, ct);
@@ -516,10 +522,19 @@ public sealed class CSharpKernel : ILanguageKernel, ISemanticTokenProvider, IDeb
                 if (plan.Probes.Length == 0)
                     return null;
 
-                var unit = debug.CreateUnit(cellId, code, plan.Probes, plan.Methods, out var handle);
-                var script = _stateManager.CreateScript(plan.Emit(handle), _globals?.GetType());
-                if (!script.Compile(ct).Any(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error))
-                    return (script, unit);
+                // Each stage of the compiler reports everything it refuses at once, but a later
+                // stage only runs once the earlier ones pass, so one retry may not be enough.
+                for (var attempt = 0; attempt < MaxCompileAttempts; attempt++)
+                {
+                    var unit = debug.CreateUnit(cellId, code, plan.Probes, plan.Methods, out var handle);
+                    var script = _stateManager.CreateScript(plan.Emit(handle), _globals?.GetType());
+                    var errors = script.Compile(ct)
+                        .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToArray();
+                    if (errors.Length == 0)
+                        return (script, unit);
+                    if (!plan.DropRefusedReads(errors))
+                        break;
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

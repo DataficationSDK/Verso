@@ -291,9 +291,7 @@ The C# kernel prepares a cell for stopping by adding a check before each stateme
 
 A variable that is passed or held by reference is now read only in the function that declares it. A stop inside the lambda lists everything else in scope and leaves that variable out, and every other stop in the cell keeps its full list.
 
-### Remaining limitation
-
-A few less common constructs can still empty the list in the same way. They are tracked in [#165](https://github.com/DataficationSDK/Verso/issues/165).
+Other code made C# refuse a read in the same way: a `ref` local still in scope after an `await` or `yield`, a struct's primary constructor parameter inside a lambda or local function, and `this` in a lambda passed to `base(...)` or `this(...)`. When the prepared cell does not compile, the kernel now takes out the reads the compiler refused, each at the stop where it was refused, and keeps the rest. Those cases were tracked in [#165](https://github.com/DataficationSDK/Verso/issues/165).
 
 ### Workaround (pre-fix)
 
