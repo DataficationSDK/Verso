@@ -44,13 +44,17 @@ public sealed class ConnectionPumpTests
     {
         await using var peer = await FakePeer.ConnectAsync();
 
-        _ = peer.Connection.SendRequestAsync(new JsonObject { ["type"] = "execute" }, CancellationToken.None);
-        _ = peer.Connection.SendRequestAsync(new JsonObject { ["type"] = "execute" }, CancellationToken.None);
+        var firstReply = peer.Connection.SendRequestAsync(new JsonObject { ["type"] = "execute" }, CancellationToken.None);
+        var secondReply = peer.Connection.SendRequestAsync(new JsonObject { ["type"] = "execute" }, CancellationToken.None);
 
         var first = (await peer.ReadAsync())["id"]!.GetValue<int>();
         var second = (await peer.ReadAsync())["id"]!.GetValue<int>();
 
         Assert.AreNotEqual(first, second);
+
+        await peer.AnswerAsync(first);
+        await peer.AnswerAsync(second);
+        await Task.WhenAll(firstReply, secondReply).WaitAsync(Timeout);
     }
 
     [TestMethod]
@@ -85,6 +89,9 @@ public sealed class ConnectionPumpTests
 
         Assert.AreEqual("stream", events[0]["type"]!.GetValue<string>());
         Assert.AreEqual("input_request", events[1]["type"]!.GetValue<string>());
+
+        await peer.AnswerAsync(id);
+        await pending.WaitAsync(Timeout);
     }
 
     [TestMethod]
@@ -170,6 +177,17 @@ public sealed class ConnectionPumpTests
 
             return new FakePeer(connection, client);
         }
+
+        /// <summary>
+        /// Completes a request. One still waiting when the connection closes fails with nobody to
+        /// see it, and that failure is reported in whichever cell a later test happens to be running.
+        /// </summary>
+        public Task AnswerAsync(int id) => SendAsync(new JsonObject
+        {
+            ["type"] = "execute_result",
+            ["req_id"] = id,
+            ["status"] = "ok",
+        });
 
         public async Task SendAsync(JsonObject message)
         {
