@@ -16,6 +16,9 @@ internal sealed class CSharpDebugController
     private const int SteppingOver = 2;
     private const int SteppingOut = 3;
 
+    // The user ended a stop, and with it the run.
+    private const int Ending = 4;
+
     // What a stop reports is read in a narrow panel, which shows the start of a value and the
     // whole of it when asked. A value longer than this is cut, and a collection is shown from its
     // first items, so a stop in a cell holding a great deal of data stays quick to describe.
@@ -186,7 +189,9 @@ internal sealed class CSharpDebugController
     }
 
     /// <summary>
-    /// Whether a step in progress ends at this frame's next statement.
+    /// Whether a step in progress ends at this frame's next statement. Once the user has ended a
+    /// stop, the cell's own statements are asked to stop too, so that <see cref="Pause"/> can end
+    /// the run there.
     /// </summary>
     internal bool IsSteppingTo(CellFrame frame)
     {
@@ -195,26 +200,48 @@ internal sealed class CSharpDebugController
             Running => false,
             SteppingInto => true,
             SteppingOver => frame.Depth <= _stepDepth,
+            Ending => frame.Method < 0,
             _ => frame.Depth < _stepDepth,
         };
     }
 
     internal void Pause(CellFrame frame, int probe, object[] values)
     {
-        if (_session is null || t_describing) return;
+        var arrivedIn = _session;
+        if (arrivedIn is null || t_describing) return;
+        var arrivedToken = _runToken;
 
         lock (_pauseLock)
         {
             // Read again under the lock: the run may have ended, or another thread's stop may have
             // changed what the user asked for, while this one waited.
             var session = _session;
+
+            // The user stopped the run this thread was waiting to stop in, and the run is already
+            // gone. Returning would let the thread run on past the line it was held at.
+            if (!ReferenceEquals(session, arrivedIn) && arrivedToken.IsCancellationRequested)
+                throw EndedStop.Create();
+
             if (session is null) return;
 
             var unit = frame.Unit;
             var breaks = unit.Breaks;
+            var probes = unit.Probes;
+            if ((uint)probe >= (uint)probes.Length) return;
+
+            var atBreakpoint = (uint)probe < (uint)breaks.Length && breaks[probe];
             var stepping = IsSteppingTo(frame);
-            if (!stepping && !((uint)probe < (uint)breaks.Length && breaks[probe])) return;
-            if ((uint)probe >= (uint)unit.Probes.Length) return;
+            if (_mode == Ending)
+            {
+                // The stop the user ended may have been on another thread, which the cell was only
+                // waiting for. That thread is gone, so the cell would carry on below the wait. A
+                // catch or finally block is left to run, being how a cell tidies up after itself.
+                if (atBreakpoint || (stepping && !probes[probe].TidiesUp))
+                    throw EndedStop.Create();
+                return;
+            }
+
+            if (!stepping && !atBreakpoint) return;
 
             _mode = Running;
 
@@ -236,7 +263,18 @@ internal sealed class CSharpDebugController
 
             // The cell's own thread waits here. It has nothing else to do until the user decides,
             // and blocking is what keeps the rest of the cell from running.
-            var action = session.StopAsync(stop, _runToken).GetAwaiter().GetResult();
+            DebugResumeAction action;
+            try
+            {
+                action = session.StopAsync(stop, _runToken).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                // The cell can have finished while a thread it started was still stopped, and what
+                // is running by now is not what the user ended.
+                if (ReferenceEquals(_session, session)) _mode = Ending;
+                throw EndedStop.Create();
+            }
 
             _stepDepth = frame.Depth;
             _mode = action switch

@@ -175,7 +175,7 @@ internal static class CSharpCellInstrumenter
                     Sites.Count,
                     functionIndex,
                     embedded,
-                    new ProbeInfo(line, endLine, functionIndex, names, types),
+                    new ProbeInfo(line, endLine, functionIndex, names, types, TidiesUp(node, function)),
                     expressions);
             }
         }
@@ -239,6 +239,16 @@ internal static class CSharpCellInstrumenter
                 }
             }
             return null;
+        }
+
+        /// <summary>Whether a catch or finally block sits between the statement and the function it is in.</summary>
+        private static bool TidiesUp(SyntaxNode node, SyntaxNode? function)
+        {
+            for (var current = node.Parent; current is not null && current != function; current = current.Parent)
+            {
+                if (current is CatchClauseSyntax or FinallyClauseSyntax) return true;
+            }
+            return false;
         }
 
         private static string DescribeFunction(SyntaxNode function)

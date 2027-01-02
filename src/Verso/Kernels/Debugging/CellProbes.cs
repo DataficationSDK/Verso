@@ -142,7 +142,9 @@ public sealed class CellFrame : IDisposable
 /// <param name="Method">Index of the function the statement is in, or -1 outside any function.</param>
 /// <param name="Names">The variables in scope at the statement, in the order their values are captured.</param>
 /// <param name="TypeNames">The declared type of each variable, as written or inferred in the cell.</param>
-internal sealed record ProbeInfo(int Line, int EndLine, int Method, string[] Names, string[] TypeNames);
+/// <param name="TidiesUp">Whether the statement is inside a catch or finally block of its function.</param>
+internal sealed record ProbeInfo(
+    int Line, int EndLine, int Method, string[] Names, string[] TypeNames, bool TidiesUp = false);
 
 /// <summary>
 /// One compiled cell that can be paused: its statements, its functions, and which statements
